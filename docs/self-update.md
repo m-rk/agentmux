@@ -47,9 +47,14 @@ and installs atomically (temp file, then rename). See AMUX-29.
 - Smoke test and rollback: after installing and restarting, the updater
   checks the daemon and gateway, then probes each instance template. A
   daemon or gateway failure, or a failure shared by every template,
-  rolls back. Template-specific failures are logged as one warning per
-  shipped SHA and the update remains installed; the warning appears in
-  `sessions versions` and `sessions selfupdate-log`.
+  rolls back. It then checks the scheduled jobs the new build runs: the
+  installed gc job's own arguments with `-dry-run`, and `models probe
+  -dry-run`, which must find at least one provider tank to probe. A gc job
+  that reaches another host's gateway and is refused, or a host whose probe
+  has nothing to probe (no catalogue, and no targets from the hub yet), is
+  a warning. Template and job failures are logged as warnings, each distinct
+  one once per shipped SHA, and the update remains installed; the warnings
+  appear in `sessions versions` and `sessions selfupdate-log`.
 - Visibility: the installed commit per repo lives in
   `~/.agentmux/self-update/versions.json`; the gate in `shipped.json`.
   The gateway serves both plus the log tail, so the orchestrator can
@@ -114,7 +119,10 @@ itself (the gateway adds a `warnings` list to its versions reply):
   as exit 78 after a binary swap left a job pinned to the old binary, or a
   scheduled job (doctor, gc, probe) whose last run failed. Each job is
   followed by the last line of its own stderr log, when the host can read
-  it, so the warning says why.
+  it, so the warning says why;
+- the self-update smoke check's warnings for the installed agentmux build,
+  as `ship smoke check: ...` (the last 5; older ones stay in
+  `sessions selfupdate-log`).
 
 ### Launchd jobs and macOS background activity
 

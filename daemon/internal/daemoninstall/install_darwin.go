@@ -170,6 +170,32 @@ func gcPlistPath() (string, error) {
 	return launchAgentPath(gcLabel)
 }
 
+// GCJobArgs is the installed gc job's arguments after the binary, read
+// from its plist, with the binary it runs. The self-update smoke check runs
+// them with -dry-run (AMUX-145).
+func GCJobArgs() (bin string, args []string, err error) {
+	path, err := gcPlistPath()
+	if err != nil {
+		return "", nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	return jobArgv(launchagent.ProgramArguments(b), path)
+}
+
+// jobArgv splits a job's argv, launcher or not, into binary and arguments.
+func jobArgv(argv []string, path string) (string, []string, error) {
+	if launchagent.Launched(argv) {
+		argv = argv[3:]
+	}
+	if len(argv) == 0 {
+		return "", nil, fmt.Errorf("%s has no ProgramArguments", path)
+	}
+	return argv[0], argv[1:], nil
+}
+
 func probePlistPath() (string, error) {
 	return launchAgentPath(probeLabel)
 }

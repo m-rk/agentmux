@@ -76,3 +76,18 @@ func TestGCJobCollectsLocalHostOnly(t *testing.T) {
 		t.Fatalf("gc job args = %q, want %q", got, want)
 	}
 }
+
+func TestJobArgvSplitsLauncherAndPlainArgv(t *testing.T) {
+	plist := fmt.Sprintf(gcPlistTemplate, gcLabel, "/opt/agentmux/bin/agentmux", "/var/empty/log", "/var/empty/log")
+	bin, args, err := jobArgv(launchagent.ProgramArguments([]byte(plist)), "gc.plist")
+	if err != nil || bin != "/opt/agentmux/bin/agentmux" || strings.Join(args, " ") != "gc -host local" {
+		t.Fatalf("bin=%q args=%q err=%v", bin, args, err)
+	}
+	bin, args, err = jobArgv([]string{"/opt/agentmux/bin/agentmux", "gc"}, "old.plist")
+	if err != nil || bin != "/opt/agentmux/bin/agentmux" || strings.Join(args, " ") != "gc" {
+		t.Fatalf("plain argv: bin=%q args=%q err=%v", bin, args, err)
+	}
+	if _, _, err := jobArgv(nil, "empty.plist"); err == nil {
+		t.Fatal("no ProgramArguments must be an error")
+	}
+}

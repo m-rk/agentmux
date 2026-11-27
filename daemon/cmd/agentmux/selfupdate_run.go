@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -205,17 +206,18 @@ func rollbackLogged(home, repo, sha, reason string) error {
 	return fmt.Errorf("%s", reason)
 }
 
-// recordSmokeWarning records one warning per shipped SHA on this host. The
-// updater log is exposed by sessions versions and selfupdate-log.
+// recordSmokeWarning records each distinct warning once per shipped SHA on
+// this host. The updater log is exposed by sessions versions and
+// selfupdate-log. (Before AMUX-145 only the first warning per SHA was kept,
+// so a template warning hid any after it.)
 func recordSmokeWarning(home, sha, warning string) error {
 	line := fmt.Sprintf("warning agentmux@%s: smoke: %s", sha, warning)
 	contents, err := os.ReadFile(selfupdate.LogPath(home))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	key := fmt.Sprintf("warning agentmux@%s:", sha)
 	for _, existing := range strings.Split(string(contents), "\n") {
-		if strings.Contains(existing, key) {
+		if strings.HasSuffix(existing, strings.TrimSpace(line)) {
 			return nil
 		}
 	}
@@ -228,7 +230,8 @@ func recordSmokeWarning(home, sha, warning string) error {
 
 // selfUpdateSmoke checks the daemon and gateway answer: the same dry-run
 // create+run the hub deploy uses (see deploySmokeTest), pointed at the
-// local host. It creates nothing.
+// local host. It creates nothing. It then checks the scheduled jobs, as
+// warnings only (selfUpdateSmokeJobs).
 func selfUpdateSmoke(cfg selfUpdateHostConfig) ([]string, error) {
 	sock := cfg.GatewaySocket
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -236,7 +239,51 @@ func selfUpdateSmoke(cfg selfUpdateHostConfig) ([]string, error) {
 	if err := selfUpdateSmokeDaemon(ctx, sock); err != nil {
 		return nil, err
 	}
-	return selfUpdateSmokeGateway(ctx, sock)
+	warnings, err := selfUpdateSmokeGateway(ctx, sock)
+	if err != nil {
+		return nil, err
+	}
+	return append(warnings, selfUpdateSmokeJobs(ctx, cfg.AgentmuxBin, daemoninstall.GCJobArgs, runSmokeCommand)...), nil
+}
+
+// smokeRunner runs one command and returns its combined output.
+type smokeRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+func runSmokeCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// selfUpdateSmokeJobs checks what the new build's scheduled jobs will do
+// (AMUX-145). A failure is a warning, never a rollback: the daemon and
+// gateway work, and the warning lands in the updater log for sessions
+// versions. Each check would have caught a fault that went unnoticed:
+//
+//   - gc: the installed job's own arguments, run with -dry-run. The old job
+//     ran `gc` for every host in hosts.yaml, which reached the hub's gateway
+//     and was refused, so the job failed every day.
+//   - probe: `models probe -dry-run` must find something to probe. A host
+//     without a catalogue that the hub has not handed targets probes
+//     nothing, and `models list` shows its tanks as "not probed yet".
+func selfUpdateSmokeJobs(ctx context.Context, bin string, gcJob func() (string, []string, error), run smokeRunner) []string {
+	var warnings []string
+	if gcBin, args, err := gcJob(); err != nil {
+		warnings = append(warnings, fmt.Sprintf("gc job: %v", err))
+	} else if out, err := run(ctx, gcBin, append(args, "-dry-run")...); err != nil {
+		warnings = append(warnings, fmt.Sprintf("gc job (%s) fails its dry run: %v: %s", strings.Join(args, " "), err, selfupdate.LastLine(out)))
+	}
+	out, err := run(ctx, bin, "models", "probe", "-dry-run", "-json")
+	var dry ProbeTargetsDryRun
+	switch {
+	case err != nil:
+		warnings = append(warnings, fmt.Sprintf("models probe -dry-run: %v: %s", err, selfupdate.LastLine(out)))
+	case json.Unmarshal(out, &dry) != nil:
+		warnings = append(warnings, "models probe -dry-run: unreadable output: "+selfupdate.LastLine(out))
+	case len(dry.Targets) == 0:
+		warnings = append(warnings, "models probe has nothing to probe: this host has no catalogue and the hub has not sent its targets yet, so models list shows its tanks as not probed yet")
+	}
+	return warnings
 }
 
 // selfUpdateSmokeDaemon is the daemon half: list answers through the

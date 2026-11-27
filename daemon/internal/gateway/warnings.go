@@ -33,8 +33,31 @@ func VersionWarnings(home string, now time.Time, jobs []selfupdate.Job) []string
 		if info, err := os.Stat(shipped); gerr == nil && ierr == nil && err == nil {
 			out = append(out, selfupdate.LagWarnings(now, gate, installed, info.ModTime())...)
 		}
+		if sha := installed["agentmux"]; ierr == nil && sha != "" {
+			out = append(out, selfupdate.SmokeWarnings(tailFile(selfupdate.LogPath(home), smokeLogTail), sha)...)
+		}
 	}
 	return append(out, selfupdate.StuckJobWarnings(jobs)...)
+}
+
+// smokeLogTail is how much of the end of the updater log is searched for
+// the installed build's smoke warnings.
+const smokeLogTail = 64 << 10
+
+// tailFile is the last n bytes of path, or nil.
+func tailFile(path string, n int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > n {
+		if _, err := f.Seek(-n, io.SeekEnd); err != nil {
+			return nil
+		}
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return b
 }
 
 // ListLaunchdJobs reads `launchctl list` on macOS; elsewhere there is no
@@ -78,14 +101,5 @@ func jobLastErr(agentsDir, label string) string {
 	if path == "" {
 		return ""
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > lastErrBytes {
-		_, _ = f.Seek(st.Size()-lastErrBytes, io.SeekStart)
-	}
-	b, _ := io.ReadAll(io.LimitReader(f, lastErrBytes))
-	return selfupdate.LastLine(b)
+	return selfupdate.LastLine(tailFile(path, lastErrBytes))
 }

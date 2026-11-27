@@ -7,7 +7,7 @@ request ("Reply with the single word OK.") on its cheapest model and records
 the result. Amp is the exception: it gets no request (see below).
 
 ```sh
-agentmux models probe [-json] [-host H] [-catalogue PATH]
+agentmux models probe [-json] [-dry-run] [-host H] [-catalogue PATH]
 ```
 
 ## What is probed
@@ -34,7 +34,9 @@ state, and probes them as well as any its own catalogue names; its own
 catalogue wins for a tank both name. Only targets with a known runner, the
 tank that runner and model imply, and plain model, effort and instance names
 are kept, at most 32, one per tank. An empty list never clears the saved one.
-A host that has never been handed targets and has no catalogue prints "No
+`-dry-run` prints the targets this host would probe and probes nothing; with
+`-json` it prints `{"targets": [...]}`, which the self-update smoke check
+reads. A host that has never been handed targets and has no catalogue prints "No
 providers configured for this host: the catalogue lists none and the hub has
 sent none." Before AMUX-145 such a host probed nothing, and the hub showed
 its tanks as "not probed yet" forever.

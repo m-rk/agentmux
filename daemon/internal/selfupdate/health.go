@@ -117,3 +117,28 @@ func StuckJobWarnings(jobs []Job) []string {
 	sort.Strings(stuck)
 	return []string{fmt.Sprintf("%d launchd jobs last exited non-zero and are not running: %s", len(stuck), strings.Join(stuck, ", "))}
 }
+
+// MaxSmokeWarnings bounds how many smoke warnings versions repeats.
+const MaxSmokeWarnings = 5
+
+// SmokeWarnings are the self-update smoke check's warnings for the
+// installed agentmux build sha, from the updater log (AMUX-145): a ship
+// that installed but whose smoke check found a fault says so in sessions
+// versions, not only in selfupdate-log. Each is cut to one short line.
+func SmokeWarnings(log []byte, sha string) []string {
+	key := "warning agentmux@" + sha + ": smoke: "
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(log), "\n") {
+		_, rest, ok := strings.Cut(line, key)
+		if !ok || seen[rest] {
+			continue
+		}
+		seen[rest] = true
+		out = append(out, "ship smoke check: "+LastLine([]byte(rest)))
+	}
+	if len(out) > MaxSmokeWarnings {
+		out = append(out[len(out)-MaxSmokeWarnings:], fmt.Sprintf("(%d older smoke warnings in selfupdate-log)", len(out)-MaxSmokeWarnings))
+	}
+	return out
+}

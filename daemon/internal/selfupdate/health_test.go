@@ -1,6 +1,7 @@
 package selfupdate
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -75,5 +76,22 @@ func TestLastLine(t *testing.T) {
 	got := LastLine([]byte("first\n" + long + "\n"))
 	if len([]rune(got)) != maxLastErr+3 || !strings.HasSuffix(got, "...") {
 		t.Errorf("long line not cut: %d runes", len([]rune(got)))
+	}
+}
+
+func TestSmokeWarningsInstalledBuildOnly(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	var log strings.Builder
+	log.WriteString("t warning agentmux@" + a + ": smoke: other build\n")
+	for i := 0; i < MaxSmokeWarnings+2; i++ {
+		fmt.Fprintf(&log, "t warning agentmux@%s: smoke: w%d\n", b, i)
+	}
+	log.WriteString("t warning agentmux@" + b + ": smoke: w0\n")
+	got := SmokeWarnings([]byte(log.String()), b)
+	if len(got) != MaxSmokeWarnings+1 || got[0] != "ship smoke check: w2" || !strings.Contains(got[MaxSmokeWarnings], "2 older") {
+		t.Errorf("got %q", got)
+	}
+	if got := SmokeWarnings([]byte(log.String()), strings.Repeat("c", 40)); len(got) != 0 {
+		t.Errorf("unknown build: %q", got)
 	}
 }

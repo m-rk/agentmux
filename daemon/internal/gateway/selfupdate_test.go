@@ -220,3 +220,26 @@ func TestRunnersNeedsItsOwnGrant(t *testing.T) {
 		t.Errorf("code = %d, want 403", rec.Code)
 	}
 }
+
+// A ship whose smoke check warned says so in versions, for the installed
+// build only (AMUX-145).
+func TestVersionWarningsRepeatInstalledSmokeWarnings(t *testing.T) {
+	home := t.TempDir()
+	_, versions, logPath := SelfUpdateFiles(home)
+	if err := os.MkdirAll(filepath.Dir(versions), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shaA, shaB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if err := selfupdate.SaveCommits(versions, map[string]string{"agentmux": shaB}); err != nil {
+		t.Fatal(err)
+	}
+	log := "2026-01-01T00:00:00Z warning agentmux@" + shaA + ": smoke: old build\n" +
+		"2026-01-02T00:00:00Z warning agentmux@" + shaB + ": smoke: gc job (gc) fails its dry run: exit status 1: forbidden\n"
+	if err := os.WriteFile(logPath, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := VersionWarnings(home, time.Now(), nil)
+	if len(got) != 1 || got[0] != "ship smoke check: gc job (gc) fails its dry run: exit status 1: forbidden" {
+		t.Errorf("warnings = %q, want the installed build's smoke warning only", got)
+	}
+}

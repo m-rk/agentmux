@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"strings"
 )
 
 const (
@@ -231,6 +232,28 @@ func InstallForDeploy(doctorTime string) error {
 	}
 
 	return nil
+}
+
+// GCJobArgs is the installed gc unit's arguments after the binary, read
+// from its ExecStart, with the binary it runs. The self-update smoke check
+// runs them with -dry-run (AMUX-145).
+func GCJobArgs() (bin string, args []string, err error) {
+	b, err := os.ReadFile(gcUnitPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return execStartArgv(b, gcUnitPath)
+}
+
+func execStartArgv(unit []byte, path string) (string, []string, error) {
+	for _, line := range strings.Split(string(unit), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart="); ok {
+			if f := strings.Fields(v); len(f) > 0 {
+				return f[0], f[1:], nil
+			}
+		}
+	}
+	return "", nil, fmt.Errorf("%s has no ExecStart", path)
 }
 
 // ProbeTimerName is the hourly provider probe timer, for deploy to enable.

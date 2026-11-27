@@ -120,3 +120,13 @@ func TestProbeRunUserNeedsARealNonRootSudoUser(t *testing.T) {
 		t.Error("unknown user")
 	}
 }
+
+func TestExecStartArgv(t *testing.T) {
+	bin, args, err := execStartArgv([]byte("[Service]\nType=oneshot\nExecStart=/usr/local/bin/agentmux gc -host local\n"), "x.service")
+	if err != nil || bin != "/usr/local/bin/agentmux" || strings.Join(args, " ") != "gc -host local" {
+		t.Errorf("bin=%q args=%q err=%v", bin, args, err)
+	}
+	if _, _, err := execStartArgv([]byte("[Service]\n"), "x.service"); err == nil {
+		t.Error("a unit without ExecStart must be an error")
+	}
+}

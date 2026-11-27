@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -19,7 +20,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/usagehook"
 )
 
-const modelsProbeUsage = "usage: agentmux models probe [-json] [-host H] [-catalogue PATH]"
+const modelsProbeUsage = "usage: agentmux models probe [-json] [-dry-run] [-host H] [-catalogue PATH]"
 
 // runModelsProbe is `agentmux models probe`: one tiny request to each
 // provider tank this host's catalogue lists (for amp, only `amp usage`), saved for `models list`. It
@@ -28,6 +29,7 @@ const modelsProbeUsage = "usage: agentmux models probe [-json] [-host H] [-catal
 func runModelsProbe(args []string) {
 	fs := flag.NewFlagSet("models probe", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "print the rows as JSON")
+	dryRun := fs.Bool("dry-run", false, "print the targets this host would probe, and probe nothing")
 	host := fs.String("host", "local", "host to probe: only this host (\"local\" or its own name)")
 	catPath := fs.String("catalogue", catalogue.DefaultPath(), "model catalogue config path")
 	_ = fs.Parse(args)
@@ -51,6 +53,10 @@ func runModelsProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "models probe: reading the hub's targets: %v\n", herr)
 	}
 	targets := probe.HostTargets(cfg, localName, hub.Targets)
+	if *dryRun {
+		printProbeTargets(os.Stdout, targets, *jsonOut)
+		return
+	}
 	statePath := catalogue.HealthPath(home)
 	st, err := catalogue.LoadHealth(statePath)
 	if err != nil {
@@ -96,6 +102,36 @@ func runModelsProbe(args []string) {
 		return
 	}
 	printProviders(rows)
+}
+
+// ProbeTargetsDryRun is `models probe -dry-run -json`'s output. The
+// self-update smoke check reads it (AMUX-145).
+type ProbeTargetsDryRun struct {
+	Targets []probe.Target `json:"targets"`
+}
+
+func printProbeTargets(w io.Writer, targets []probe.Target, jsonOut bool) {
+	if jsonOut {
+		if targets == nil {
+			targets = []probe.Target{}
+		}
+		_ = json.NewEncoder(w).Encode(ProbeTargetsDryRun{Targets: targets})
+		return
+	}
+	if len(targets) == 0 {
+		fmt.Fprintln(w, "No providers configured for this host: the catalogue lists none and the hub has sent none.")
+		return
+	}
+	for _, t := range targets {
+		line := fmt.Sprintf("%s: %s %s", t.Provider, t.Runner, t.Model)
+		if t.Effort != "" {
+			line += " effort " + t.Effort
+		}
+		if t.Instance != "" {
+			line += " via " + t.Instance
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
