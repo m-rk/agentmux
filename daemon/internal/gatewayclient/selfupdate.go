@@ -28,9 +28,10 @@ func (c *Client) SelfUpdateLog(ctx context.Context, lines int) (gatewayapi.SelfU
 	return out, err
 }
 
-// Runners reports which agent runners are installed on the host.
-func (c *Client) Runners(ctx context.Context) (gatewayapi.RunnersResponse, error) {
+// Runners reports which agent runners are installed on the host, handing
+// it the probe targets in req.
+func (c *Client) Runners(ctx context.Context, req gatewayapi.RunnersRequest) (gatewayapi.RunnersResponse, error) {
 	var out gatewayapi.RunnersResponse
-	err := c.call(ctx, gatewayapi.OpRunners, QueryTimeout, struct{}{}, &out)
+	err := c.call(ctx, gatewayapi.OpRunners, QueryTimeout, req, &out)
 	return out, err
 }

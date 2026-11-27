@@ -281,7 +281,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, a *access) {
 	case gatewayapi.OpShipPublish, gatewayapi.OpVersions, gatewayapi.OpSelfUpdateLog:
 		s.selfUpdateOp(w, r, a, id, op, body)
 	case gatewayapi.OpRunners:
-		s.runnersOp(w, r, a, id)
+		s.runnersOp(w, r, a, id, body)
 	}
 }
 

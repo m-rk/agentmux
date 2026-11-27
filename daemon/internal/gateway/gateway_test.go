@@ -17,6 +17,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
 	"github.com/m-rk/agentmux/daemon/internal/gatewayapi"
 	"github.com/m-rk/agentmux/daemon/internal/ops"
+	"github.com/m-rk/agentmux/daemon/internal/probe"
 	"github.com/m-rk/agentmux/daemon/internal/safesend"
 	"github.com/m-rk/agentmux/daemon/internal/transcript"
 )
@@ -45,6 +46,7 @@ type fakeBackend struct {
 	warnings    []string
 	runners     map[string]gatewayapi.RunnerStatus
 	probes      []catalogue.ProviderHealth
+	targets     [][]probe.Target
 	logLines    []string
 	logErr      error
 }
@@ -189,6 +191,13 @@ func (f *fakeBackend) ProviderHealth() []catalogue.ProviderHealth {
 		return []catalogue.ProviderHealth{}
 	}
 	return f.probes
+}
+
+func (f *fakeBackend) SaveProbeTargets(targets []probe.Target) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.targets = append(f.targets, targets)
+	return nil
 }
 
 func (f *fakeBackend) SelfUpdateLog(_ context.Context, lines int) ([]string, error) {

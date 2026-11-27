@@ -6,12 +6,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
 	"github.com/m-rk/agentmux/daemon/internal/gatewayapi"
+	"github.com/m-rk/agentmux/daemon/internal/probe"
 	"github.com/m-rk/agentmux/daemon/internal/selfupdate"
 )
 
@@ -172,6 +174,25 @@ func TestRunnersCarriesProbeRows(t *testing.T) {
 	}
 	if len(res.Probes) != 1 || res.Probes[0].Provider != "claude" || res.Probes[0].Status != "ok" {
 		t.Errorf("probes = %+v", res.Probes)
+	}
+}
+
+func TestRunnersKeepsTheHubsProbeTargets(t *testing.T) {
+	h := newHarness(t, all(gatewayapi.OpRunners))
+	rec := h.post(gatewayapi.OpRunners, `{}`)
+	if rec.Code != http.StatusOK || len(h.backend.targets) != 0 {
+		t.Fatalf("no targets: code %d, saved %v", rec.Code, h.backend.targets)
+	}
+	rec = h.post(gatewayapi.OpRunners, `{"probe_targets":[{"provider":"claude","label":"Claude","runner":"claude-code","model":"m"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	want := [][]probe.Target{{{Provider: "claude", Label: "Claude", Runner: "claude-code", Model: "m"}}}
+	if !reflect.DeepEqual(h.backend.targets, want) {
+		t.Errorf("saved %+v, want %+v", h.backend.targets, want)
+	}
+	if rec := h.post(gatewayapi.OpRunners, `{"surprise":1}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown field: code = %d, want 400", rec.Code)
 	}
 }
 

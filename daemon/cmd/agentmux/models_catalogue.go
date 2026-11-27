@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
+	"github.com/m-rk/agentmux/daemon/internal/gatewayapi"
 	"github.com/m-rk/agentmux/daemon/internal/gatewayclient"
 	"github.com/m-rk/agentmux/daemon/internal/hostsconfig"
 	"github.com/m-rk/agentmux/daemon/internal/ops"
+	"github.com/m-rk/agentmux/daemon/internal/probe"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
@@ -66,8 +70,9 @@ func localRunnerProbe(context.Context, string) (hostCheck, error) {
 	return hostCheck{Runners: catalogue.LocalRunners(), Probes: probes}, nil
 }
 
-// gatewayRunnerProbe asks a host's gateway (from hosts.yaml) for its runners.
-func gatewayRunnerProbe(hostsPath string) runnerProbe {
+// gatewayRunnerProbe asks a host's gateway (from hosts.yaml) for its
+// runners, handing it the probe targets cat names for it (AMUX-145).
+func gatewayRunnerProbe(hostsPath string, cat catalogue.Config) runnerProbe {
 	cfg, cfgErr := hostsconfig.Load(hostsPath)
 	return func(ctx context.Context, host string) (hostCheck, error) {
 		if cfgErr != nil {
@@ -85,7 +90,7 @@ func gatewayRunnerProbe(hostsPath string) runnerProbe {
 		c := &gatewayclient.Client{BaseURL: base, HTTP: &http.Client{}, Host: host}
 		cctx, cancel := context.WithTimeout(ctx, gatewayclient.QueryTimeout)
 		defer cancel()
-		res, err := c.Runners(cctx)
+		res, err := c.Runners(cctx, gatewayapi.RunnersRequest{ProbeTargets: probe.ValidTargets(probe.Targets(cat, host))})
 		if err != nil {
 			e := ops.AsError(err)
 			return hostCheck{}, errString("check failed: " + e.Reason)
@@ -95,6 +100,29 @@ func gatewayRunnerProbe(hostsPath string) runnerProbe {
 			out[r] = st.Present
 		}
 		return hostCheck{Runners: out, Probes: res.Probes}, nil
+	}
+}
+
+// pushProbeTargets hands every other catalogue host that has targets its
+// list through its gateway, in parallel, best effort: a host that cannot be
+// reached is one line on w. The hub's hourly probe calls it, so a host
+// without a catalogue gets its targets even when nobody runs `models list`.
+func pushProbeTargets(ctx context.Context, cat catalogue.Config, hostsPath string, w io.Writer) {
+	var hosts []string
+	for _, h := range cat.Hosts() {
+		if h != "local" && h != address.LocalHostName() && len(probe.ValidTargets(probe.Targets(cat, h))) > 0 {
+			hosts = append(hosts, h)
+		}
+	}
+	if len(hosts) == 0 {
+		return
+	}
+	none := func(context.Context, string) (hostCheck, error) { return hostCheck{}, nil }
+	reports := checkHosts(ctx, hosts, time.Now(), none, gatewayRunnerProbe(hostsPath, cat))
+	for _, h := range hosts {
+		if rep := reports[h]; rep.Err != "" {
+			fmt.Fprintf(w, "models probe: handing %s its probe targets: %s\n", h, rep.Err)
+		}
 	}
 }
 

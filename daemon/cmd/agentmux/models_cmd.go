@@ -53,7 +53,7 @@ func runModelsCmd(args []string) {
 		os.Exit(1)
 	}
 	ctx := context.Background()
-	reports := checkHosts(ctx, cfg.Hosts(), time.Now(), localRunnerProbe, gatewayRunnerProbe(*hostsPath))
+	reports := checkHosts(ctx, cfg.Hosts(), time.Now(), localRunnerProbe, gatewayRunnerProbe(*hostsPath, cfg))
 	cat := catalogue.Build(cfg, reports, address.LocalHostName())
 	readFuel(ctx, &cat, catalogue.LocalRunners()[catalogue.RunnerAmp], catalogue.AmpChatGPTSubscription)
 	providers := probe.Rows(cfg, reports, address.LocalHostName())

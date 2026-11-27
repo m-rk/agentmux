@@ -12,6 +12,7 @@ import (
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
+	"github.com/m-rk/agentmux/daemon/internal/hostsconfig"
 	"github.com/m-rk/agentmux/daemon/internal/probe"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/session"
@@ -44,11 +45,13 @@ func runModelsProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "models probe: %v\n", err)
 		os.Exit(1)
 	}
-	targets := probe.Targets(cfg, "local")
-	if localName != "" {
-		targets = mergeTargets(targets, probe.Targets(cfg, localName))
+	home := runas.CurrentUserHome()
+	hub, herr := probe.LoadHubTargets(probe.HubTargetsPath(home))
+	if herr != nil {
+		fmt.Fprintf(os.Stderr, "models probe: reading the hub's targets: %v\n", herr)
 	}
-	statePath := catalogue.HealthPath(runas.CurrentUserHome())
+	targets := probe.HostTargets(cfg, localName, hub.Targets)
+	statePath := catalogue.HealthPath(home)
 	st, err := catalogue.LoadHealth(statePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "models probe: reading state: %v\n", err)
@@ -74,6 +77,10 @@ func runModelsProbe(args []string) {
 			}
 		},
 	}
+	// Hand every other host in the catalogue its targets before probing
+	// here, so a host without a catalogue of its own has them for its
+	// next hourly probe even when nobody runs `models list`.
+	pushProbeTargets(ctx, cfg, hostsconfig.DefaultPath(), os.Stderr)
 	rows := probe.Run(ctx, opts, targets, "local", localName, st.Providers)
 	st.Providers = probe.Merge(st.Providers, "local", rows)
 	if err := catalogue.SaveHealth(statePath, st); err != nil {
@@ -85,24 +92,10 @@ func runModelsProbe(args []string) {
 		return
 	}
 	if len(rows) == 0 {
-		fmt.Println("No providers configured for this host in the catalogue.")
+		fmt.Println("No providers configured for this host: the catalogue lists none and the hub has sent none.")
 		return
 	}
 	printProviders(rows)
-}
-
-func mergeTargets(a, b []probe.Target) []probe.Target {
-	seen := map[string]bool{}
-	for _, t := range a {
-		seen[t.Provider] = true
-	}
-	for _, t := range b {
-		if !seen[t.Provider] {
-			seen[t.Provider] = true
-			a = append(a, t)
-		}
-	}
-	return a
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {

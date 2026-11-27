@@ -33,15 +33,15 @@ const TryTimeout = 90 * time.Second
 
 // Target is one provider tank and how to ask it.
 type Target struct {
-	Provider string
-	Label    string
-	Runner   string
+	Provider string `json:"provider"`
+	Label    string `json:"label"`
+	Runner   string `json:"runner"`
 	// Model is the model to pass (-m/--model); for amp it is the mode.
-	Model  string
-	Effort string
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
 	// Instance is an opencode or kilo instance whose provider config the
 	// probe borrows (read only); the provider is defined per instance.
-	Instance string
+	Instance string `json:"instance,omitempty"`
 }
 
 // Failure is why a try failed, as a kind and fixed plain words.

@@ -25,6 +25,20 @@ on this host (`local` or the host's own name):
 "Cheapest" means the lowest tier (easy, then hard, then hardest), and the first
 entry in the file breaks a tie.
 
+A host other than the hub usually has no catalogue: the catalogue is hub
+config. So the hub hands each host its targets. Every `runners` request the
+hub sends (from `models list` or from the hub's own hourly probe) carries
+`probe_targets`, the tanks the hub's catalogue names for that host. The host
+keeps them in `~/.local/state/agentmux/probe-targets.json`, next to its probe
+state, and probes them as well as any its own catalogue names; its own
+catalogue wins for a tank both name. Only targets with a known runner, the
+tank that runner and model imply, and plain model, effort and instance names
+are kept, at most 32, one per tank. An empty list never clears the saved one.
+A host that has never been handed targets and has no catalogue prints "No
+providers configured for this host: the catalogue lists none and the hub has
+sent none." Before AMUX-145 such a host probed nothing, and the hub showed
+its tanks as "not probed yet" forever.
+
 ## How each probe runs
 
 Each try is one headless runner process, run as the current user in a new
