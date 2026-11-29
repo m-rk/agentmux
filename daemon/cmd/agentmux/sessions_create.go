@@ -41,12 +41,13 @@ func runSessionsCreate(args []string) {
 	effort := fs.String("effort", "", "claude-code only: pin the instance's effort (low, medium, high, xhigh, max); default: the template's")
 	var envPairs stringList
 	fs.Var(&envPairs, "env", "launch environment KEY=VALUE for the new instance, claude-code and codex only; only OTEL_* keys and CLAUDE_CODE_ENABLE_TELEMETRY are accepted (repeatable; values are never printed)")
+	task := fs.String("task", "", "task key the instance works on (KEY-N, e.g. AMUX-147): stored on the instance and shown by agentmux list -json as task_id")
 	dryRun := fs.Bool("dry-run", false, "check template, names and origin base without creating anything (deploy smoke test)")
 	socketPath := fs.String("socket", daemoninstall.SocketPath(), "Unix socket of the local agentmuxd")
 	hostsPath := fs.String("hosts", hostsconfig.DefaultPath(), "hosts.yaml with the gateway URL of other hosts")
 	fs.Parse(args)
 	if fs.NArg() != 0 || *template == "" || *instance == "" || *branch == "" {
-		fmt.Fprintln(os.Stderr, "usage: agentmux sessions create [-json] [-dry-run] [-socket PATH] [-hosts PATH] -template <instance>@<host> -instance NAME -branch B [-base BRANCH] [-worktree NAME] [-allow-file PATH ...] [-model MODEL] [-effort EFFORT] [-speed standard|fast] [-env KEY=VALUE ...]")
+		fmt.Fprintln(os.Stderr, "usage: agentmux sessions create [-json] [-dry-run] [-socket PATH] [-hosts PATH] -template <instance>@<host> -instance NAME -branch B [-base BRANCH] [-worktree NAME] [-allow-file PATH ...] [-model MODEL] [-effort EFFORT] [-speed standard|fast] [-env KEY=VALUE ...] [-task KEY-N]")
 		os.Exit(2)
 	}
 
@@ -54,6 +55,7 @@ func runSessionsCreate(args []string) {
 		Template: *template, Instance: *instance, Branch: *branch,
 		Base: *base, Worktree: *worktree, AllowFiles: allowFiles,
 		DryRun: *dryRun, Model: *model, Effort: *effort, Speed: *speed, Env: envPairs,
+		Task: *task,
 	}
 	var res ops.CreateResult
 	route, err := resolveRoute(req.Template, *hostsPath, address.LocalHostName())
@@ -65,6 +67,7 @@ func runSessionsCreate(args []string) {
 				Template: req.Template, Instance: req.Instance, Branch: req.Branch,
 				Base: req.Base, Worktree: req.Worktree, AllowFiles: req.AllowFiles,
 				DryRun: req.DryRun, Model: req.Model, Effort: req.Effort, Speed: req.Speed, Env: req.Env,
+				Task: req.Task,
 			})
 		} else {
 			res, err = ops.Env{SocketPath: *socketPath}.Create(ctx, req)

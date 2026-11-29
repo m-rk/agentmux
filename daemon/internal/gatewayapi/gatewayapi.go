@@ -129,6 +129,8 @@ type CreateRequest struct {
 	// Env is the new instance's launch environment (KEY=VALUE; OTEL_* and
 	// CLAUDE_CODE_ENABLE_TELEMETRY only). Never logged.
 	Env []string `json:"env,omitempty"`
+	// Task is the task key (KEY-N) recorded on the instance as task_id.
+	Task string `json:"task,omitempty"`
 }
 
 // CreateResponse is the session plus branch and created; a refusal is a

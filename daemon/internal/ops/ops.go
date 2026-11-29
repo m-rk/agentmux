@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
 	"github.com/m-rk/agentmux/daemon/internal/pb"
@@ -80,6 +81,27 @@ type Session struct {
 	// agents and when no mode is configured anywhere). `agentmux list`
 	// copies it from Status so -json carries the same amp_mode shape.
 	AmpMode AmpModeInfo `json:"amp_mode,omitempty"`
+	// TaskID is the task the instance was created for (`sessions create
+	// -task`), empty for instances made without one.
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// TaskIDKey is the registry key `sessions create -task` writes.
+const TaskIDKey = "AGENTMUX_TASK_ID"
+
+var taskIDRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+// ValidTaskID reports whether id is a task key such as AMUX-147.
+func ValidTaskID(id string) bool { return taskIDRe.MatchString(id) }
+
+// TaskIDOf reads an instance's recorded task, "" when it has none or its
+// registry can't be read.
+func TaskIDOf(instance string) string {
+	fields, err := session.ReadRegistry(instance)
+	if err != nil {
+		return ""
+	}
+	return fields[TaskIDKey]
 }
 
 // StatusLabel is the text form of a daemon status.
@@ -128,6 +150,7 @@ func (e Env) List(ctx context.Context) ([]Session, error) {
 	for _, inst := range instances {
 		s := SessionFrom(host, inst)
 		s.Project = ProjectOf(inst.Name, inst.Workdir, keys)
+		s.TaskID = TaskIDOf(inst.Name)
 		if inst.Agent == "amp" {
 			s.AmpMode = AmpModeOf(inst.Name)
 		}
@@ -235,6 +258,7 @@ func (e Env) Status(ctx context.Context, addrText string) (StatusResult, error) 
 		}
 		res := StatusResult{Session: SessionFrom(addr.Host, inst), State: string(safesend.StateUnknown), Thread: addr.Thread}
 		res.Project = ProjectOf(inst.Name, inst.Workdir, ProjectKeys())
+		res.TaskID = TaskIDOf(inst.Name)
 		if inst.Status == pb.Status_STATUS_DEAD || inst.TmuxSession == "" {
 			res.State = "dead"
 			return res, nil

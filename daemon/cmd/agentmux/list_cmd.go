@@ -35,6 +35,7 @@ type listRow struct {
 	Project          string          `json:"project"` // empty for tcp:// hosts, whose workdir isn't local
 	ProjectAgents    []string        `json:"project_agents,omitempty"`
 	AmpMode          ops.AmpModeInfo `json:"amp_mode,omitempty"`
+	TaskID           string          `json:"task_id,omitempty"` // from `sessions create -task`
 	TmuxSession      string          `json:"tmux_session"`
 	Pid              int64           `json:"pid"`
 	LastActivityUnix int64           `json:"last_activity_unix"`
@@ -167,6 +168,9 @@ func collectRows(hosts []hostsconfig.Host) (rows []listRow, errs []string) {
 				LastActivityUnix: inst.LastActivityUnix,
 				StartedAtUnix:    inst.StartedAtUnix,
 			}
+			if local {
+				row.TaskID = ops.TaskIDOf(inst.Name)
+			}
 			if local && inst.Agent == "amp" {
 				row.AmpMode = ops.AmpModeOf(inst.Name)
 			}
@@ -194,6 +198,7 @@ func gatewayRows(h hostsconfig.Host) ([]listRow, error) {
 			Provider: s.Provider, Model: s.Model, Status: s.Status, Workdir: s.Workdir,
 			Project:          s.Project,
 			AmpMode:          s.AmpMode,
+			TaskID:           s.TaskID,
 			LastActivityUnix: s.LastActivityUnix, StartedAtUnix: s.StartedAtUnix,
 		})
 	}

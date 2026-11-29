@@ -662,6 +662,17 @@ func TestCreateGrantChecksNewInstanceAddress(t *testing.T) {
 	}
 }
 
+func TestCreatePassesTask(t *testing.T) {
+	h := newHarness(t, gatewayapi.Grant{Ops: []string{"create"}, Sessions: []string{"task-*@*"}})
+	rec := h.post("create", strings.Replace(createBody, "{", `{"task":"AMUX-147",`, 1))
+	if rec.Code != 200 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	if got := h.backend.created[0].Task; got != "AMUX-147" {
+		t.Errorf("backend task = %q", got)
+	}
+}
+
 func TestCreateNeedsExplicitGrant(t *testing.T) {
 	// Every other op, on every session, still doesn't allow create.
 	h := newHarness(t, all("list", "read", "status", "threads", "send"))

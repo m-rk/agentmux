@@ -156,6 +156,20 @@ from that line. `-json` adds `base` and `base_commit` to the result.
 `-dry-run` checks everything a real create would — including fetching
 `origin/<base>` — but creates nothing; see [Deploy](deploy.md).
 
+### Recording the task (AMUX-147)
+
+`-task KEY-N` (for example `-task AMUX-147`) records the task the
+instance works on as `AGENTMUX_TASK_ID` in its registry. `agentmux list
+-json`, the gateway's list and status, and the create result then show it
+as `task_id`. A key that is not `KEY-N` (upper-case letters and digits, a
+hyphen, then a number) is refused as `invalid` before anything is created.
+Reusing an instance with `-task` records the new key, like the branch;
+reusing it without `-task` keeps the recorded one. Instances made without
+`-task` have no `task_id`, and their session and lane names are unchanged,
+so a reader that falls back to the name still works. `-task` is listed in
+`agentmux sessions create -h`, so a caller can check for it there before
+passing it.
+
 ### Commit hygiene: no agent trailers (AMUX-64)
 
 Commits in task worktrees carry no agent, AI or `Co-Authored-By` trailers

@@ -47,6 +47,11 @@ type CreateRequest struct {
 	// CLAUDE_CODE_ENABLE_TELEMETRY keys only (claude-code and codex). Not
 	// inherited from the template; never logged or echoed in full.
 	Env []string
+	// Task is the task this instance works on (KEY-N, e.g. AMUX-147),
+	// recorded in its registry as AGENTMUX_TASK_ID and shown by list as
+	// task_id. Empty records nothing and leaves a reused instance's task
+	// as it was.
+	Task string
 }
 
 // CreateResult is the new (or reused) session plus what Create decided.
@@ -171,6 +176,9 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	req.Base = strings.TrimPrefix(req.Base, "origin/")
 	if req.Base != "" && (strings.HasPrefix(req.Base, "-") || strings.ContainsAny(req.Base, "\x00\r\n")) {
 		return CreateResult{}, Refuse(safesend.ReasonInvalid, "base %q is not a valid branch name", req.Base)
+	}
+	if req.Task != "" && !ValidTaskID(req.Task) {
+		return CreateResult{}, Refuse(safesend.ReasonInvalid, "task %q: want KEY-N, e.g. AMUX-147", req.Task)
 	}
 
 	fields, err := session.ReadRegistry(tmpl.Instance)
@@ -324,6 +332,9 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 		if len(req.Env) > 0 {
 			plan = append(plan, "launch with env "+strings.Join(provision.EnvKeys(req.Env), ", ")+" (values not shown)")
 		}
+		if req.Task != "" {
+			plan = append(plan, "record task "+req.Task)
+		}
 		if existing != nil {
 			plan = append(plan, "reuse instance "+req.Instance)
 		} else {
@@ -436,7 +447,13 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	if err := session.SetRegistryField(req.Instance, "AGENTMUX_BRANCH", req.Branch); err != nil {
 		return CreateResult{}, Refuse(safesend.ReasonFailed, "recording branch for %s: %v", req.Instance, err)
 	}
+	if req.Task != "" {
+		if err := session.SetRegistryField(req.Instance, TaskIDKey, req.Task); err != nil {
+			return CreateResult{}, Refuse(safesend.ReasonFailed, "recording task for %s: %v", req.Instance, err)
+		}
+	}
 	sess := SessionFrom(tmpl.Host, inst)
+	sess.TaskID = TaskIDOf(req.Instance)
 	// Resolve the project from the source template, whose registry or project
 	// mapping is authoritative for the assigned checkout, then persist it on
 	// the task instance for host-side project checks.

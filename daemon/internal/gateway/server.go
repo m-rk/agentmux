@@ -433,6 +433,7 @@ func (s *Server) createOp(w http.ResponseWriter, r *http.Request, a *access, id 
 		Template: req.Template, Instance: req.Instance, Branch: req.Branch,
 		Base: req.Base, Worktree: req.Worktree, AllowFiles: req.AllowFiles,
 		DryRun: req.DryRun, Model: req.Model, Effort: req.Effort, Speed: req.Speed, Env: req.Env,
+		Task: req.Task,
 	})
 	if err != nil {
 		e := ops.AsError(err)
