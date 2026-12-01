@@ -57,6 +57,9 @@ func TestPushProbeTargetsSendsEachHostItsOwn(t *testing.T) {
 		}
 	}
 	out := errs.String()
+	if want := "models probe: handing offline its probe targets: check failed: host \"offline\" is up, but its gateway isn't running (connection refused)\n"; !strings.Contains(out, want) {
+		t.Errorf("stderr = %q, want %q", out, want)
+	}
 	if !strings.Contains(out, "handing offline") || !strings.Contains(out, "handing no-gateway") || strings.Contains(out, "handing box") {
 		t.Errorf("stderr = %q, want one line each for the unreachable hosts", out)
 	}

@@ -3,10 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
+	"github.com/m-rk/agentmux/daemon/internal/probe"
 )
 
 func TestCheckHostsRecordsFailures(t *testing.T) {
@@ -46,5 +51,36 @@ func TestReadFuelReportsFailureOnTheTank(t *testing.T) {
 	readFuel(context.Background(), &cat, false, func(context.Context) (string, error) { return "present", nil })
 	if cat.Fuel[0].Subscription != "" {
 		t.Error("read without amp")
+	}
+}
+
+// `models list` shows a refused connection as a gateway that isn't running,
+// in the offering's reason and its provider row. Other failures keep their
+// short reason.
+func TestModelsListShowsGatewayNotRunning(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	closed := srv.URL
+	srv.Close()
+	broken := httptest.NewServer(http.NotFoundHandler())
+	defer broken.Close()
+	hostsPath := filepath.Join(t.TempDir(), "hosts.yaml")
+	yaml := "hosts:\n  - name: box\n    gateway: " + closed + "\n  - name: odd\n    gateway: " + broken.URL + "\n"
+	if err := os.WriteFile(hostsPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := catalogue.Config{Offerings: []catalogue.Offering{
+		{ID: "c", Runner: catalogue.RunnerClaudeCode, Model: "m", Tier: catalogue.TierHard, Hosts: []string{"box"}},
+	}}
+	reports := checkHosts(context.Background(), []string{"box", "odd"}, time.Unix(0, 0), nil, gatewayRunnerProbe(hostsPath, cfg))
+	want := `check failed: host "box" is up, but its gateway isn't running (connection refused)`
+	if got := reports["box"].Err; got != want {
+		t.Errorf("box: %q, want %q", got, want)
+	}
+	if got := reports["odd"].Err; got != "check failed: failed" {
+		t.Errorf("odd: %q", got)
+	}
+	rows := probe.Rows(cfg, reports, "hub")
+	if len(rows) != 1 || rows[0].Error != "host "+want {
+		t.Errorf("rows = %+v", rows)
 	}
 }

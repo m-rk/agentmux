@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -92,6 +93,10 @@ func gatewayRunnerProbe(hostsPath string, cat catalogue.Config) runnerProbe {
 		defer cancel()
 		res, err := c.Runners(cctx, gatewayapi.RunnersRequest{ProbeTargets: probe.ValidTargets(probe.Targets(cat, host))})
 		if err != nil {
+			var down *gatewayclient.NotRunningError
+			if errors.As(err, &down) {
+				return hostCheck{}, errString("check failed: " + down.Detail())
+			}
 			e := ops.AsError(err)
 			return hostCheck{}, errString("check failed: " + e.Reason)
 		}

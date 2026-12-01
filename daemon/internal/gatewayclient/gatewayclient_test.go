@@ -3,10 +3,15 @@ package gatewayclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,15 +131,88 @@ func TestBadSuccessBody(t *testing.T) {
 	}
 }
 
-func TestNetworkError(t *testing.T) {
+// closedURL is an address on this machine that refuses connections.
+func closedURL() string {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
-	srv.Close()
-	c := &Client{BaseURL: url, Host: "box"}
-	_, err := c.List(context.Background())
-	e := ops.AsError(err)
-	if e.Reason != safesend.ReasonFailed || !strings.Contains(e.Detail, `"box"`) || !strings.Contains(e.Detail, "unreachable") {
-		t.Fatalf("got %#v", err)
+	defer srv.Close()
+	return srv.URL
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A refused connection means the host is up and its gateway isn't running.
+// The message never guesses why, such as a logout (AMUX-148).
+func TestConnectionRefused(t *testing.T) {
+	base := closedURL()
+	for _, tc := range []struct{ host, want string }{
+		{"box", `host "box" is up, but its gateway isn't running (connection refused)`},
+		{"", "the host at " + base + " is up, but its gateway isn't running (connection refused)"},
+	} {
+		c := &Client{BaseURL: base, Host: tc.host, HTTP: &http.Client{}}
+		_, err := c.List(context.Background())
+		var down *NotRunningError
+		if !errors.As(err, &down) || down.Detail() != tc.want {
+			t.Fatalf("got %#v, want detail %q", err, tc.want)
+		}
+		if e := ops.AsError(fmt.Errorf("smoke: %w", err)); e.Reason != safesend.ReasonFailed || e.Detail != tc.want {
+			t.Errorf("AsError = %#v", e)
+		}
+		if err.Error() != "failed: "+tc.want {
+			t.Errorf("Error() = %q", err)
+		}
+		if res := c.Send(context.Background(), gatewayapi.SendRequest{Address: "a@box"}); res.OK || res.Reason != safesend.ReasonFailed || res.Detail != tc.want {
+			t.Errorf("send = %+v", res)
+		}
+	}
+}
+
+// Only a refusal by the gateway's own address says the host is up.
+func TestOtherNetworkErrorsStayUnreachable(t *testing.T) {
+	dial := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: err} }
+	for name, cause := range map[string]error{
+		"dns not found":  dial(&net.DNSError{Err: "no such host", Name: "box", IsNotFound: true}),
+		"dns refused":    dial(&net.DNSError{Err: "connection refused", Name: "box", UnwrapErr: syscall.ECONNREFUSED}),
+		"connect timed":  dial(syscall.ETIMEDOUT),
+		"no route":       dial(syscall.EHOSTUNREACH),
+		"reset mid-read": &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
+	} {
+		c := &Client{BaseURL: "http://box:4288", Host: "box", HTTP: &http.Client{Transport: roundTripFunc(
+			func(*http.Request) (*http.Response, error) { return nil, cause })}}
+		_, err := c.List(context.Background())
+		want := `gateway for host "box" (http://box:4288) unreachable: Post "http://box:4288/v1/list": ` + cause.Error()
+		if e := ops.AsError(err); e.Reason != safesend.ReasonFailed || e.Detail != want {
+			t.Errorf("%s: got %q, want %q", name, e.Detail, want)
+		}
+	}
+}
+
+// A refusing HTTP proxy says nothing about the gateway's host. An https URL
+// makes the transport use CONNECT; an http one dials the proxy the same way.
+func TestRefusedProxyStaysUnreachable(t *testing.T) {
+	proxy, err := url.Parse(closedURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"https://box.invalid:4288", "http://box.invalid:4288"} {
+		c := &Client{BaseURL: base, Host: "box", HTTP: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}}
+		_, err := c.List(context.Background())
+		if e := ops.AsError(err); !strings.Contains(e.Detail, "unreachable") || strings.Contains(e.Detail, "is up") {
+			t.Errorf("%s: got %q", base, e.Detail)
+		}
+	}
+}
+
+func TestTimeoutMessage(t *testing.T) {
+	c := &Client{BaseURL: "http://box:4288", Host: "box", HTTP: &http.Client{Transport: roundTripFunc(
+		func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}}
+	err := c.call(context.Background(), gatewayapi.OpList, time.Millisecond, gatewayapi.ListRequest{}, nil)
+	if e := ops.AsError(err); e.Detail != `gateway for host "box" (http://box:4288): list timed out after 1ms` {
+		t.Errorf("got %q", e.Detail)
 	}
 }
 

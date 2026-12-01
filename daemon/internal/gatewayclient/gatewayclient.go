@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/gatewayapi"
@@ -54,6 +56,39 @@ func (c *Client) where() string {
 		return fmt.Sprintf("gateway for host %q (%s)", c.Host, c.BaseURL)
 	}
 	return fmt.Sprintf("gateway %s", c.BaseURL)
+}
+
+// NotRunningError means the host refused the connection: it is up, but
+// nothing is listening on its gateway's port. The caller cannot tell why the
+// gateway stopped, so the message gives no cause. It unwraps to the
+// *ops.Error that callers print.
+type NotRunningError struct{ refusal *ops.Error }
+
+func (e *NotRunningError) Error() string { return e.refusal.Error() }
+func (e *NotRunningError) Unwrap() error { return e.refusal }
+
+// Detail is the message without the reason. It has no URL when the client
+// names its host.
+func (e *NotRunningError) Detail() string { return e.refusal.Detail }
+
+func (c *Client) notRunning() error {
+	host := fmt.Sprintf("host %q", c.Host)
+	if c.Host == "" {
+		host = "the host at " + c.BaseURL
+	}
+	return &NotRunningError{refusal: &ops.Error{Reason: safesend.ReasonFailed,
+		Detail: host + " is up, but its gateway isn't running (connection refused)"}}
+}
+
+// refused reports whether the gateway's own address refused the connection.
+// A refusal from an HTTP proxy or a DNS server says nothing about the host.
+func refused(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "dial" {
+		return false
+	}
+	var dns *net.DNSError
+	return !errors.As(op.Err, &dns) && errors.Is(op.Err, syscall.ECONNREFUSED)
 }
 
 // List returns the sessions the caller may see on the host.
@@ -165,6 +200,9 @@ func (c *Client) call(ctx context.Context, op string, timeout time.Duration, in,
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return ops.Refuse(safesend.ReasonFailed, "%s: %s timed out after %s", c.where(), op, timeout)
+		}
+		if refused(err) {
+			return c.notRunning()
 		}
 		return ops.Refuse(safesend.ReasonFailed, "%s unreachable: %v", c.where(), err)
 	}

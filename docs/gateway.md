@@ -654,5 +654,13 @@ audit log, with the principal.
 - `421 not_local`: the address names another host than this one.
 - `429` / `rate_limited`: the principal is over its limit; `Retry-After`
   says when to retry. Raise `-rate` / `-send-rate` if needed.
-- Connection refused or timeout from the orchestrator: the grant's `ip`
-  rule must allow `tcp:4288` and the service must be running.
+- `host "build-box" is up, but its gateway isn't running (connection
+  refused)`: the host refused the connection, so nothing is listening on the
+  gateway's address and port. Start the gateway service there, and check its
+  `-listen` address and the port in `hosts.yaml`. A refused connection doesn't
+  say why the gateway stopped, so the message gives no cause. Every command
+  that calls a gateway shows it, including `models list` and the
+  `models probe` log.
+- A timeout or `unreachable`: this doesn't show whether the host is up. The
+  host may be down, asleep or off the tailnet, its name may not resolve, or
+  the grant's `ip` rule may not allow `tcp:4288`.

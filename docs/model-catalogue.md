@@ -71,7 +71,9 @@ For each host named in `hosts`, it asks:
 - any other host: the host's gateway `runners` op, from `hosts.yaml`. The gateway
   grant needs `runners` in its ops list. A host without a gateway, a gateway
   that predates the op, a missing grant or an unreachable host is reported as
-  unavailable with the reason; the entry stays.
+  unavailable with the reason; the entry stays. If the host refuses the
+  connection, the reason is `check failed: host "host-a" is up, but its gateway
+  isn't running (connection refused)`.
 
 `host` is the name as written in config (a `hosts.yaml` name, or `local`);
 `label` is a display name, which for `local` is the short hostname. Amp modes

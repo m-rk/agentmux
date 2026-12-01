@@ -111,7 +111,9 @@ provider and host. `agentmux models list` reads them:
 
 - `status` is `ok`, `down` or `unknown`. `unknown` means never probed, or the
   host could not report; `error` then says why (for example "not probed yet",
-  "host does not report probes yet" or "host check failed: forbidden").
+  "host does not report probes yet" or "host check failed: forbidden"). If the
+  host refuses the connection, it says the host is up but its gateway isn't
+  running; the hub's `models probe` log says the same.
 - `checked_at` is when the last probe finished, and `last_ok_at` is the last
   time a probe passed.
 - `down_since` is the first probe of the current down run. It is cleared when
