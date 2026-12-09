@@ -78,6 +78,9 @@ type ToolCall struct {
 	Input          json.RawMessage `json:"input,omitempty"`
 	InputTruncated bool            `json:"input_truncated,omitempty"`
 	Error          bool            `json:"error,omitempty"`
+
+	// rawInput is the uncleaned input until PageFrom cleans it into Input.
+	rawInput json.RawMessage
 }
 
 const (
@@ -210,6 +213,8 @@ func runeStart(s string, i int) int {
 // index cursors: the cursor is the decimal index of the first message after
 // the page. Readers that load a whole thread anyway (amp exports, a Claude
 // JSONL file) use it so cursor handling lives in one place.
+// It also cleans the page's tool inputs (see newToolCall), so a read costs
+// the same however many tool calls lie outside the page.
 func PageFrom(thread string, all []Message, cursor string, limit int) (Page, error) {
 	end := len(all)
 	if cursor != "" {
@@ -224,6 +229,7 @@ func PageFrom(thread string, all []Message, cursor string, limit int) (Page, err
 		start = 0
 	}
 	p := Page{Thread: thread, Messages: append([]Message(nil), all[start:end]...)}
+	cleanPageInputs(p.Messages)
 	if start > 0 {
 		p.Older = fmt.Sprint(start)
 	}

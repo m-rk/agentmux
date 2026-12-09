@@ -3,6 +3,7 @@ package transcript
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,5 +117,54 @@ func TestClaudeToolInputs(t *testing.T) {
 	var old ToolCall
 	if err := json.Unmarshal([]byte(`{"name":"Read","summary":"/a"}`), &old); err != nil || old.Name != "Read" || old.Input != nil {
 		t.Fatalf("old form: %+v %v", old, err)
+	}
+}
+
+// A read cleans only the inputs of the page it returns, so its cost doesn't
+// grow with the tool calls elsewhere in a long transcript (UP-313).
+func TestReadCleansOnlyPageInputs(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude", "projects", "-work-proj-x")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const n = 3000
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, `{"type":"assistant","uuid":"a%d","message":{"role":"assistant","content":[{"type":"tool_use","id":"t%d","name":"Read","input":{"file_path":"/f/%d.go"}}]}}`+"\n", i, i, i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sess-long.jsonl"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := Source{Instance: "i", Agent: "claude-code", Workdir: testWorkdir, Home: home}
+
+	for _, cursor := range []string{"", "1500"} {
+		before := cleanInputCalls.Load()
+		p, err := claudeReader{}.Read(context.Background(), src, "sess-long", cursor, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cleanInputCalls.Load() - before; got != 5 {
+			t.Fatalf("cursor %q: cleaned %d inputs for a 5-message page of %d", cursor, got, n)
+		}
+		if len(p.Messages) != 5 {
+			t.Fatalf("page: %+v", p.Messages)
+		}
+		for _, m := range p.Messages {
+			if len(m.Tools) != 1 || !strings.Contains(string(m.Tools[0].Input), `"/f/`) || m.Tools[0].rawInput != nil {
+				t.Fatalf("page input not cleaned: %+v", m.Tools)
+			}
+		}
+	}
+}
+
+// A huge string is capped before it is redacted, and a secret in the part
+// that is kept is still redacted.
+func TestCleanInputHugeString(t *testing.T) {
+	huge := strings.Repeat("y", 1<<20) + " sk-ant-FAKEFAKEFAKE"
+	raw, _ := json.Marshal(map[string]string{"content": huge})
+	tc := newToolCall("Write", "", raw)
+	if tc.rawInput != nil || strings.Contains(string(tc.Input), "FAKEFAKE") || len(tc.Input) > MaxInputStringBytes+64 {
+		t.Fatalf("huge input: raw=%d input=%d %q", len(tc.rawInput), len(tc.Input), tc.Input[len(tc.Input)-40:])
 	}
 }
