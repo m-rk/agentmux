@@ -164,7 +164,9 @@ func (r *opencodeReader) Read(ctx context.Context, src Source, thread, cursor st
 				texts[i] = append(texts[i], t)
 			}
 		case "tool":
-			all[i].Tools = append(all[i].Tools, ToolCall{Name: p.Tool, Summary: toolInputSummary(json.RawMessage(p.Input)), Error: p.Status == "error"})
+			tc := newToolCall(p.Tool, toolInputSummary(json.RawMessage(p.Input)), json.RawMessage(p.Input))
+			tc.Error = p.Status == "error"
+			all[i].Tools = append(all[i].Tools, tc)
 		}
 	}
 	// Drop messages with nothing to show (reasoning-only steps).

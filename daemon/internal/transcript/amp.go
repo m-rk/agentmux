@@ -517,7 +517,7 @@ func ampStreamMessage(thread string, line []byte) (Message, bool) {
 					texts = append(texts, strings.TrimSpace(b.Text))
 				}
 			case "tool_use":
-				calls = append(calls, ToolCall{Name: b.Name, Summary: CleanSummary(ampStreamToolSummary(b.Name, b.Input))})
+				calls = append(calls, newToolCall(b.Name, CleanSummary(ampStreamToolSummary(b.Name, b.Input)), b.Input))
 			}
 		}
 		if len(texts) == 0 && len(calls) == 0 {
@@ -640,7 +640,7 @@ func ampMessages(ex *ampExport) []Message {
 					texts = append(texts, s)
 				}
 			case "tool_use":
-				calls = append(calls, ToolCall{Name: b.Name, Summary: CleanSummary(ampInputSummary(b.Input))})
+				calls = append(calls, newToolCall(b.Name, CleanSummary(ampInputSummary(b.Input)), b.Input))
 			case "tool_result":
 				name := names[b.ToolUseID]
 				if name == "" {

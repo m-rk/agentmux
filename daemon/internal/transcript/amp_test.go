@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -179,7 +180,10 @@ func TestAmpReadMapsMessages(t *testing.T) {
 	if u.Role != RoleUser || strings.Contains(u.Text, "FAKEFAKE") || !strings.Contains(u.Text, "[redacted]") {
 		t.Errorf("user not redacted: %q", u.Text)
 	}
-	wantCalls := []ToolCall{{Name: "shell_command", Summary: "ls -la"}, {Name: "Read", Summary: "/work/proj/a.txt"}}
+	wantCalls := []ToolCall{
+		{Name: "shell_command", Summary: "ls -la", Input: json.RawMessage(`{"command":"ls -la","workdir":"/work/proj"}`)},
+		{Name: "Read", Summary: "/work/proj/a.txt", Input: json.RawMessage(`{"path":"/work/proj/a.txt"}`)},
+	}
 	if a.Role != RoleAssistant || a.Text != "Running ls." || !reflect.DeepEqual(a.Tools, wantCalls) {
 		t.Errorf("assistant: %+v", a)
 	}

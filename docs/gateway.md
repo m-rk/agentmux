@@ -87,6 +87,43 @@ authorization.
 the grant is checked against the source instance address and should be limited
 to the hosts and source instances that may be used for onboarding.
 
+## Reading a transcript
+
+`POST /v1/read` with `{"address": "name@host#thread", "cursor": "", "limit": 20}`
+returns one page of messages, newest last (`transcript.Page` in
+`daemon/internal/transcript`). `threads` lists the thread ids. Every message
+is `untrusted: true`; its `text` is redacted and capped at 8 KiB.
+
+An assistant message's `tools` lists its tool calls. Each has a `name`, a
+one-line `summary`, and since AMUX-149 an `input`: the call's arguments as a
+JSON object. A session sending a file (Claude Code's `SendUserFile`) shows
+up as:
+
+```json
+{"name": "SendUserFile",
+ "input": {"files": ["/path/to/chart.png"], "status": "normal", "caption": "Weekly chart"}}
+```
+
+so a client can show the file next to the message: read `files` and
+`caption` from the call's `input`, then fetch the file from the session's
+host by some other route (the transcript holds the path, not the file).
+
+`input` gets the same redaction as message text, plus some limits of its own:
+
+- A string under a secret-looking key (`api_key`, `password`, `*_token`,
+  `authorization`, ...) becomes `"[redacted]"`.
+- Each string is capped at 1 KiB, keeping its head and tail.
+- The whole input is capped at 4 KiB. Past that, the largest top-level
+  fields are dropped first, so paths and captions survive while file
+  contents go, and the call gets `"input_truncated": true`.
+
+`input` is absent for tool results, for calls that recorded no arguments,
+and for runners whose reader doesn't keep tool calls (codex keeps only the
+agent's messages). Claude Code, opencode and amp records all have it,
+including transcripts written before this change, because it is read from
+the runtime's own records each time. Clients that ignore `input` see the
+same `{name, summary, error}` as before.
+
 ## Starting a task session
 
 `create` makes a Git worktree and a new instance on the gateway's host, so an

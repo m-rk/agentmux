@@ -11,6 +11,7 @@ package transcript
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -65,12 +66,18 @@ type Message struct {
 	Untrusted bool `json:"untrusted"`
 }
 
-// ToolCall summarizes one tool use inside a message. Input and output are
-// not reproduced in full; Summary is a short redacted description.
+// ToolCall summarizes one tool use inside a message. Summary is a short
+// redacted description. Input is the call's arguments as a JSON object,
+// cleaned by CleanInput (redacted, each string capped, the whole capped at
+// MaxInputBytes with the largest fields dropped first and InputTruncated
+// set); it is absent for tool results and for runtimes that don't record
+// arguments. Tool output is never reproduced.
 type ToolCall struct {
-	Name    string `json:"name"`
-	Summary string `json:"summary,omitempty"`
-	Error   bool   `json:"error,omitempty"`
+	Name           string          `json:"name"`
+	Summary        string          `json:"summary,omitempty"`
+	Input          json.RawMessage `json:"input,omitempty"`
+	InputTruncated bool            `json:"input_truncated,omitempty"`
+	Error          bool            `json:"error,omitempty"`
 }
 
 const (

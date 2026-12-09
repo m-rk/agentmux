@@ -337,7 +337,7 @@ func claudeAssistantParts(raw json.RawMessage, toolIDs map[string]string) (strin
 			}
 		case "tool_use":
 			toolIDs[b.ID] = b.Name
-			tools = append(tools, ToolCall{Name: b.Name, Summary: toolInputSummary(b.Input)})
+			tools = append(tools, newToolCall(b.Name, toolInputSummary(b.Input), b.Input))
 		}
 	}
 	return strings.Join(texts, "\n"), tools
