@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -73,11 +72,18 @@ type claudeBlock struct {
 // eachLine calls fn for every line of r, tolerating lines of any length up
 // to max (longer ones are skipped). fn returning false stops the walk.
 func eachLine(r io.Reader, max int, fn func([]byte) bool) error {
+	return eachLineAt(r, max, func(_ int64, b []byte) bool { return fn(b) })
+}
+
+// eachLineAt is eachLine that also passes each line's byte offset in r.
+func eachLineAt(r io.Reader, max int, fn func(int64, []byte) bool) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var buf []byte
 	skipping := false
+	var off, start int64
 	for {
 		chunk, err := br.ReadSlice('\n')
+		off += int64(len(chunk))
 		if !skipping {
 			buf = append(buf, chunk...)
 			if len(buf) > max {
@@ -88,11 +94,12 @@ func eachLine(r io.Reader, max int, fn func([]byte) bool) error {
 			continue
 		}
 		if len(buf) > 0 && !skipping {
-			if !fn(bytes.TrimRight(buf, "\r\n")) {
+			if !fn(start, bytes.TrimRight(buf, "\r\n")) {
 				return nil
 			}
 		}
 		buf, skipping = buf[:0], false
+		start = off
 		if err != nil {
 			if err == io.EOF {
 				return nil
@@ -199,103 +206,6 @@ func claudeTitle(path string) string {
 // validThreadID rejects ids that could escape the session directory.
 func validThreadID(id string) bool {
 	return id != "" && id != "." && !strings.Contains(id, "..") && !strings.ContainsAny(id, `/\`) && !strings.ContainsRune(id, 0)
-}
-
-// Read returns a page of the thread's messages. Tool results become their
-// own RoleTool messages carrying a ToolCall named after the originating
-// tool use (Summary holds a short error excerpt only when Error is set).
-func (claudeReader) Read(ctx context.Context, src Source, thread, cursor string, limit int) (Page, error) {
-	if thread == "" {
-		ids, _, err := claudeFiles(src)
-		if err != nil {
-			return Page{}, err
-		}
-		if len(ids) == 0 {
-			return Page{}, ErrNoThread
-		}
-		thread = ids[0]
-	}
-	if !validThreadID(thread) {
-		return Page{}, fmt.Errorf("%w: %q", ErrNoThread, thread)
-	}
-	f, err := os.Open(filepath.Join(claudeDir(src), thread+".jsonl"))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Page{}, fmt.Errorf("%w: %q", ErrNoThread, thread)
-		}
-		return Page{}, err
-	}
-	defer f.Close()
-
-	var (
-		all     []Message
-		byMsgID = map[string]int{}    // assistant message.id -> index in all
-		toolIDs = map[string]string{} // tool_use id -> tool name
-	)
-	err = eachLine(f, claudeMaxLine, func(b []byte) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		var l claudeLine
-		if json.Unmarshal(b, &l) != nil || l.IsSidechain || l.IsMeta {
-			return true
-		}
-		ts, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
-		switch l.Type {
-		case "assistant":
-			text, tools := claudeAssistantParts(l.Message.Content, toolIDs)
-			if text == "" && len(tools) == 0 {
-				return true
-			}
-			if i, ok := byMsgID[l.Message.ID]; ok && l.Message.ID != "" {
-				m := &all[i]
-				if text != "" {
-					if m.Text != "" {
-						text = m.Text + "\n" + text
-					}
-					m.Text = text
-				}
-				m.Tools = append(m.Tools, tools...)
-				return true
-			}
-			if l.Message.ID != "" {
-				byMsgID[l.Message.ID] = len(all)
-			}
-			all = append(all, Message{ID: firstNonEmpty(l.Message.ID, l.UUID), Thread: thread, Role: RoleAssistant, Time: ts, Text: text, Tools: tools, Untrusted: true})
-		case "user":
-			text, results, hasResult := claudeUserParts(l.Message.Content)
-			if hasResult {
-				var tools []ToolCall
-				for _, r := range results {
-					tc := ToolCall{Name: toolIDs[r.ToolUseID], Error: r.IsError}
-					if tc.Name == "" {
-						tc.Name = "tool"
-					}
-					tools = append(tools, tc)
-				}
-				all = append(all, Message{ID: l.UUID, Thread: thread, Role: RoleTool, Time: ts, Tools: tools, Untrusted: true})
-			}
-			if text != "" && !claudeCommandRecord(text) {
-				role := RoleUser
-				if l.IsCompactSummary || claudeHarnessNote(text) {
-					role = RoleSystem
-				}
-				all = append(all, Message{ID: l.UUID, Thread: thread, Role: role, Time: ts, Text: CleanText(text), Untrusted: true})
-			}
-		case "system":
-			if text := claudeContentString(l.Message.Content); text != "" {
-				all = append(all, Message{ID: l.UUID, Thread: thread, Role: RoleSystem, Time: ts, Text: CleanText(text), Untrusted: true})
-			}
-		}
-		return true
-	})
-	if err != nil {
-		return Page{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return Page{}, err
-	}
-	return PageFrom(thread, all, cursor, limit)
 }
 
 func firstNonEmpty(ss ...string) string {

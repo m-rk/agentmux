@@ -94,6 +94,28 @@ returns one page of messages, newest last (`transcript.Page` in
 `daemon/internal/transcript`). `threads` lists the thread ids. Every message
 is `untrusted: true`; its `text` is redacted and capped at 8 KiB.
 
+For Claude Code sessions the read starts from the end of the transcript
+file and parses backwards in growing windows until it has the page, so the
+newest page costs about the same whether the file is 1 MB or 200 MB. A
+window only counts from a prompt you or another person wrote onward, so a
+very long run of tool calls with no prompt between needs a bigger window.
+Its `older` cursor looks like `@<offset>.<n>`; a plain-number cursor from an
+older agentmux still works, by parsing the whole file.
+
+Image data (pasted screenshots, images a tool returned) is never included.
+It is cut out of each line before parsing, without being decoded, and the
+message instead lists it under `images`:
+
+```json
+"images": [{"part": "content[0].content[1]", "media_type": "image/png", "bytes": 48213}]
+```
+
+`part` is where the image sits in that record's `message.content`
+(`content[0].content[1]` is inside a tool result), and `bytes` is the
+decoded size. A caller that needs the image reads it from the session's
+JSONL record with that message's id. A user message that is only an image
+shows up with empty `text` and its `images`.
+
 An assistant message's `tools` lists its tool calls. Each has a `name`, a
 one-line `summary`, and since AMUX-149 an `input`: the call's arguments as a
 JSON object. A session sending a file (Claude Code's `SendUserFile`) shows

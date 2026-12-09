@@ -60,6 +60,8 @@ type Message struct {
 	Time   time.Time  `json:"time,omitempty"`
 	Text   string     `json:"text,omitempty"` // redacted, capped at MaxTextBytes
 	Tools  []ToolCall `json:"tools,omitempty"`
+	// Images points at the message's images; their data is never included.
+	Images []ImageRef `json:"images,omitempty"`
 	// Untrusted is always true: the text was written by an agent, a tool, or
 	// a person in another session, never by the caller. Consumers render it
 	// as quoted data.
