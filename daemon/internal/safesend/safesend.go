@@ -119,14 +119,69 @@ func Classify(agent, pane string) State {
 		}
 	}
 	if agent == "claude-code" {
-		if m := claudeInput.FindAllStringSubmatch(bottom, -1); len(m) > 0 {
-			draft := strings.TrimSpace(m[len(m)-1][1])
-			if draft != "" && !strings.HasPrefix(draft, `Try "`) && !suggestionOnly(styled, lines) {
+		if in, ok := claudeInputBox(lines); ok {
+			draft := strings.TrimSpace(in.text)
+			if draft != "" && !strings.HasPrefix(draft, `Try "`) && !suggestionOnly(styled, in.line) {
 				return StateDraft
 			}
 		}
 	}
 	return StateReady
+}
+
+// claudeBox is what Claude Code's input box holds: the text on its ❯ line
+// and on any wrapped or extra lines under it, and the index of the ❯ line.
+type claudeBox struct {
+	text string
+	line int
+}
+
+// claudeInputBox finds the input box in the bottom promptLines lines and
+// returns its text. The box is a ❯ line with a ─ rule right above it and
+// another rule below it; only what lies between the rules counts, so text
+// printed into the pane from outside (a wall broadcast, for one) that has
+// broken the box's shape is not taken for a draft. When no ❯ line sits in
+// a whole box, the last ❯ line's own text is used, so a pane whose box
+// can't be found is still refused if that line holds anything. ok is false
+// when there is no ❯ line at all.
+func claudeInputBox(lines []string) (box claudeBox, ok bool) {
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	start := max(end-promptLines, 0)
+	last := -1
+	for i := end - 1; i >= start; i-- {
+		if !claudeInput.MatchString(lines[i]) {
+			continue
+		}
+		if last < 0 {
+			last = i
+		}
+		if i == start || !isRule(lines[i-1]) {
+			continue
+		}
+		for j := i + 1; j < end; j++ {
+			if isRule(lines[j]) {
+				parts := []string{claudeInput.FindStringSubmatch(lines[i])[1]}
+				parts = append(parts, lines[i+1:j]...)
+				return claudeBox{text: strings.Join(parts, "\n"), line: i}, true
+			}
+		}
+	}
+	if last < 0 {
+		return claudeBox{}, false
+	}
+	return claudeBox{text: claudeInput.FindStringSubmatch(lines[last])[1], line: last}, true
+}
+
+// isRule reports whether line is one of the ─ rules Claude Code draws
+// above and below its input box. A named session's top rule carries the
+// name near its end ("──── name ─"), so a rule only has to start with a
+// run of ─ and end with one.
+func isRule(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, strings.Repeat("─", 10)) && strings.HasSuffix(t, "─")
 }
 
 // PendingPaste reports whether a claude-code pane's input line holds an
@@ -138,28 +193,18 @@ func PendingPaste(agent, pane string) bool {
 		return false
 	}
 	plain := ansiSeq.ReplaceAllString(pane, "")
-	m := claudeInput.FindAllStringSubmatch(lastLines(strings.Split(strings.TrimRight(plain, "\n"), "\n"), promptLines), -1)
-	if len(m) == 0 {
-		return false
-	}
-	return strings.HasPrefix(strings.TrimSpace(m[len(m)-1][1]), "[Pasted text")
+	in, ok := claudeInputBox(strings.Split(strings.TrimRight(plain, "\n"), "\n"))
+	return ok && strings.HasPrefix(strings.TrimSpace(in.text), "[Pasted text")
 }
 
 var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;:?]*[ -/]*[@-~]`)
 
-// suggestionOnly reports whether the last input line holds nothing but
+// suggestionOnly reports whether the input line at idx holds nothing but
 // Claude Code's prompt suggestion: greyed ghost text, with the cursor
 // drawn in reverse video over its first character. Typed text is neither
 // dim nor reversed. Without styling (a plain capture) it is false.
-func suggestionOnly(styled, plain []string) bool {
-	idx := -1
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-promptLines; i-- {
-		if claudeInput.MatchString(plain[i]) {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 || !strings.Contains(styled[idx], "\x1b[") {
+func suggestionOnly(styled []string, idx int) bool {
+	if idx < 0 || idx >= len(styled) || !strings.Contains(styled[idx], "\x1b[") {
 		return false
 	}
 	line := styled[idx]

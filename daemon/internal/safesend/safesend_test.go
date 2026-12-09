@@ -192,3 +192,57 @@ func TestPendingPaste(t *testing.T) {
 		}
 	}
 }
+
+// AMUX-153: root's wall broadcast printed into a Claude Code pane. The
+// lines are as captured on the hub at 23:00Z on 9 Dec (busy), the ─ rules
+// all overwritten and the ❯ line redrawn between the broadcast's lines.
+const wallBusy = "✽ Philosophizing… (2m 28s · ↓ 13.4k tokens)\n" +
+	"  ⎿  Tip: Use /btw to ask a side question without interrupting Claude\n" +
+	"❯ \n" +
+	"Broadcast message from root@host (Wed 2026-12-09 23:00:00 UTC):\n" +
+	"❯ \n" +
+	"The system will reboot at Thu 2026-12-10 04:00:00 UTC!\n" +
+	"\n" +
+	"                                         esc to interrupt · ← 1 agent\n"
+
+// The same pane once the turn has finished.
+var wallIdle = strings.Replace(wallBusy, "esc to interrupt · ← 1 agent", "← 1 agent", 1)
+
+// An empty input box whose rules survived, with the broadcast printed under
+// it onto a redrawn ❯ line.
+const wallUnderBox = "⏺ Done.\n" +
+	"────────────────────────────────────────\n" +
+	"❯ \n" +
+	"────────────────────────────────────────\n" +
+	"Broadcast message from root@host (Wed 2026-12-09 23:00:00 UTC):\n" +
+	"❯ The system will reboot at Thu 2026-12-10 04:00:00 UTC!\n" +
+	"  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+
+func TestClassifyWallBroadcast(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane string
+		want       State
+	}{
+		{"busy with broadcast", wallBusy, StateBusy},
+		{"idle with broadcast under empty prompts", wallIdle, StateReady},
+		{"broadcast on a ❯ line under an empty box", wallUnderBox, StateReady},
+		{"real draft in the box, broadcast under it", strings.Replace(wallUnderBox, "❯ \n", "❯ send the report\n", 1), StateDraft},
+		{"broadcast inside the box's rules", strings.Replace(claudeIdle, "❯\n", "❯\nBroadcast message from root@host\n", 1), StateDraft},
+		{"box lost, ❯ line holds text", "Broadcast message from root@host\n❯ The system will reboot\n  ⏵⏵ auto mode on\n", StateDraft},
+		{"draft on a second line of the box", strings.Replace(claudeIdle, "❯\n", "❯\n  and the second line\n", 1), StateDraft},
+		{"two boxes, the last one empty", claudeDraft + strings.Repeat("x\n", 3) + claudeIdle, StateReady},
+		{"named session's box, broadcast under it", strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── Uncle Phil ✈️  ─\n❯", 1), StateReady},
+		{"named session's box with a draft", strings.Replace(strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── Uncle Phil ✈️  ─\n❯", 1), "❯\u00a0\n", "❯\u00a0close the epics\n", 1), StateDraft},
+	} {
+		if got := Classify("claude-code", tc.pane); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	pasted := strings.Replace(wallUnderBox, "❯ \n", "❯ [Pasted text #1 +3 lines]\n", 1)
+	if !PendingPaste("claude-code", pasted) {
+		t.Error("a paste in the box under a broadcast is not seen as pending")
+	}
+	if PendingPaste("claude-code", strings.Replace(wallUnderBox, "The system will reboot", "[Pasted text #1 +3 lines]", 1)) {
+		t.Error("paste-like text outside the box is taken for a pending paste")
+	}
+}

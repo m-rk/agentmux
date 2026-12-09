@@ -312,7 +312,10 @@ Each phase is shippable and useful alone.
    in the input box), `unsupported`, `failed` (retryable). Readiness comes
    from the pane: each TUI's busy footer, Claude's numbered choice menu or
    "Esc to cancel", opencode/kilo permission dialogs, and Claude's input
-   line. These are heuristics tied to each TUI's current look; tests pin
+   box: only text between the ─ rules around its ❯ line counts as a draft,
+   so text printed into the pane from outside, such as a wall broadcast,
+   doesn't. If no whole box can be found, the last ❯ line's own text still
+   counts. These are heuristics tied to each TUI's current look; tests pin
    them. In phase 4 the gateway sets the principal from `whois` instead of
    trusting `-by`.
 4. **Gateway service.** Done. `agentmux gateway run|install` serves list,
