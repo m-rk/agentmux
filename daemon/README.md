@@ -155,7 +155,12 @@ picker, useful for checking what's resumable before deciding what (if
 anything) to pass to `new -y -resume`. `list` is the headless counterpart
 to the TUI's instance table (name/agent/model/status/workdir); `-json`
 gives a stable, scriptable shape, and `-host all` (the default) merges
-every device from `hosts.yaml` into one list. `control` is the CLI
+every device from `hosts.yaml` into one list. Hosts are asked at once, and
+each connect gives up after 3s, so a device that is off the network costs a
+few seconds instead of the OS's 30s connect timeout. A host that fails is
+left out with a warning on stderr; add `-host-errors` to `-json` to get
+`{"instances": [...], "hosts": [...]}` instead of a bare array, where each
+host has `ok`, `error`, `instances` and `elapsed_ms`. `control` is the CLI
 counterpart to the TUI's start/stop/restart keybindings — drive the same
 action without attaching a terminal. To change a zero/opencode/kilo
 instance's provider/model, prefer re-running `new -y` with the same

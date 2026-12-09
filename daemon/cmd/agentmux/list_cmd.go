@@ -6,10 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
@@ -55,6 +55,7 @@ func runListCmd(args []string) {
 	hostsPath := fs.String("hosts", hostsconfig.DefaultPath(), "hosts.yaml listing agentmuxd hosts to connect to")
 	host := fs.String("host", "all", "host to list (a name from hosts.yaml, \"local\", or \"all\")")
 	jsonOut := fs.Bool("json", false, "print machine-readable JSON instead of a table")
+	hostErrors := fs.Bool("host-errors", false, "with -json, print {\"instances\": [...], \"hosts\": [...]} so each host's result (ok, error, instances, elapsed_ms) is in the JSON; without it -json stays a bare array and failed hosts only warn on stderr")
 	fs.Parse(args)
 
 	hosts, err := loadHosts(*hostsPath, *socketPath)
@@ -74,7 +75,8 @@ func runListCmd(args []string) {
 		hosts = filtered
 	}
 
-	rows, errs := collectRows(hosts)
+	results := listHosts(hosts)
+	rows, errs := flattenResults(results)
 	projectAgents := map[string]map[string]bool{}
 	for _, r := range rows {
 		if r.Project == "" {
@@ -97,7 +99,17 @@ func runListCmd(args []string) {
 	if *jsonOut {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(rows); err != nil {
+		var v any = rows
+		if *hostErrors {
+			if rows == nil {
+				rows = []listRow{}
+			}
+			v = struct {
+				Instances []listRow    `json:"instances"`
+				Hosts     []hostResult `json:"hosts"`
+			}{rows, results}
+		}
+		if err := enc.Encode(v); err != nil {
 			log.Fatalf("list: %v", err)
 		}
 	} else if len(rows) == 0 {
@@ -117,74 +129,116 @@ func runListCmd(args []string) {
 	}
 }
 
+// listDialTimeout bounds connecting to each host, so an offline device
+// fails in a few seconds instead of the OS's ~30s connect timeout.
+const listDialTimeout = 3 * time.Second
+
+// hostResult is one host's part of a list: its rows, or why it failed.
+type hostResult struct {
+	Host      string `json:"host"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
+	Instances int    `json:"instances"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	rows      []listRow
+}
+
 // collectRows lists every instance on each host. A host that can't be
 // reached or listed is reported in errs and skipped, so one down device
 // doesn't hide the rest.
 func collectRows(hosts []hostsconfig.Host) (rows []listRow, errs []string) {
-	for _, h := range hosts {
-		if h.Address == "" {
-			r, err := gatewayRows(h)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %v", h.Name, err))
-			}
-			rows = append(rows, r...)
-			continue
-		}
-		c, err := tuiclient.Dial(h.Name, h.Address)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", h.Name, err))
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		instances, err := c.ListInstances(ctx)
-		cancel()
-		c.Close()
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", h.Name, err))
-			continue
-		}
-		var keys map[string]string
-		local := strings.HasPrefix(h.Address, "unix://")
-		if local {
-			keys = ops.ProjectKeys()
-		}
-		for _, inst := range instances {
-			project := ""
-			if local {
-				project = ops.ProjectOf(inst.Name, inst.Workdir, keys)
-			}
-			row := listRow{
-				Host:             h.Name,
-				Address:          address.Address{Instance: inst.Name, Host: address.Canonical(h.Name)}.String(),
-				Name:             inst.Name,
-				Agent:            inst.Agent,
-				Provider:         inst.Provider,
-				Model:            inst.Model,
-				Status:           statusLabel(inst.Status),
-				Workdir:          inst.Workdir,
-				Project:          project,
-				TmuxSession:      inst.TmuxSession,
-				Pid:              inst.Pid,
-				LastActivityUnix: inst.LastActivityUnix,
-				StartedAtUnix:    inst.StartedAtUnix,
-			}
-			if local {
-				row.TaskID = ops.TaskIDOf(inst.Name)
-			}
-			if local && inst.Agent == "amp" {
-				row.AmpMode = ops.AmpModeOf(inst.Name)
-			}
-			rows = append(rows, row)
+	return flattenResults(listHosts(hosts))
+}
+
+// flattenResults joins the hosts' rows, and turns each failure into a
+// "host: error" line.
+func flattenResults(results []hostResult) (rows []listRow, errs []string) {
+	for _, r := range results {
+		rows = append(rows, r.rows...)
+		if !r.OK {
+			errs = append(errs, fmt.Sprintf("%s: %s", r.Host, r.Error))
 		}
 	}
 	return rows, errs
+}
+
+// listHosts asks every host at once, so the list takes as long as the
+// slowest host rather than the sum, and returns results in hosts order.
+func listHosts(hosts []hostsconfig.Host) []hostResult {
+	out := make([]hostResult, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := time.Now()
+			rows, err := hostRows(h)
+			out[i] = hostResult{Host: h.Name, OK: err == nil, Instances: len(rows),
+				ElapsedMS: time.Since(start).Milliseconds(), rows: rows}
+			if err != nil {
+				out[i].Error = err.Error()
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// hostRows lists one host's instances.
+func hostRows(h hostsconfig.Host) ([]listRow, error) {
+	if h.Address == "" {
+		return gatewayRows(h)
+	}
+	c, err := tuiclient.DialTimeout(h.Name, h.Address, listDialTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	instances, err := c.ListInstances(ctx)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	var keys map[string]string
+	local := strings.HasPrefix(h.Address, "unix://")
+	if local {
+		keys = ops.ProjectKeys()
+	}
+	rows := make([]listRow, 0, len(instances))
+	for _, inst := range instances {
+		project := ""
+		if local {
+			project = ops.ProjectOf(inst.Name, inst.Workdir, keys)
+		}
+		row := listRow{
+			Host:             h.Name,
+			Address:          address.Address{Instance: inst.Name, Host: address.Canonical(h.Name)}.String(),
+			Name:             inst.Name,
+			Agent:            inst.Agent,
+			Provider:         inst.Provider,
+			Model:            inst.Model,
+			Status:           statusLabel(inst.Status),
+			Workdir:          inst.Workdir,
+			Project:          project,
+			TmuxSession:      inst.TmuxSession,
+			Pid:              inst.Pid,
+			LastActivityUnix: inst.LastActivityUnix,
+			StartedAtUnix:    inst.StartedAtUnix,
+		}
+		if local && inst.Agent == "amp" {
+			row.AmpMode = ops.AmpModeOf(inst.Name)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 // gatewayRows lists a host that has only a gateway in hosts.yaml. The
 // gateway shows only the sessions the caller's grant allows, and no tmux or
 // process details.
 func gatewayRows(h hostsconfig.Host) ([]listRow, error) {
-	c := &gatewayclient.Client{BaseURL: h.Gateway, HTTP: &http.Client{}, Host: h.Name}
+	c := &gatewayclient.Client{BaseURL: h.Gateway, HTTP: gatewayclient.DialLimitedHTTP(), Host: h.Name}
 	ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.QueryTimeout)
 	defer cancel()
 	res, err := c.List(ctx)

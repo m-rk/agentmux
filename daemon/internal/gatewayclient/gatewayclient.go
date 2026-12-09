@@ -34,7 +34,19 @@ const (
 	SendMargin = 30 * time.Second
 	// MaxResponseBytes caps what is read from a gateway reply.
 	MaxResponseBytes = 16 << 20
+	// DialTimeout bounds connecting to a gateway. A host that is off the
+	// tailnet otherwise holds a caller for the OS's own connect timeout
+	// (about 30s) before it fails.
+	DialTimeout = 3 * time.Second
 )
+
+// DialLimitedHTTP returns an HTTP client whose connects give up after
+// DialTimeout. The request itself is still bounded by the caller's context.
+func DialLimitedHTTP() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: DialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	return &http.Client{Transport: t}
+}
 
 // Client talks to one host's gateway.
 type Client struct {

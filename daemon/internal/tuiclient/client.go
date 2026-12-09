@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/term"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/m-rk/agentmux/daemon/internal/pb"
@@ -30,12 +31,26 @@ type Client struct {
 // here for tcp:// targets — access control is delegated to the tailnet's
 // ACLs, per docs/design/daemon-tui.md.
 func Dial(host, address string) (*Client, error) {
+	return dial(host, address)
+}
+
+// DialTimeout is Dial with each connect attempt bounded by timeout, so a call
+// to a host that is off the network fails in about that long instead of
+// gRPC's default 20s.
+func DialTimeout(host, address string, timeout time.Duration) (*Client, error) {
+	return dial(host, address, grpc.WithConnectParams(grpc.ConnectParams{
+		Backoff:           backoff.DefaultConfig,
+		MinConnectTimeout: timeout,
+	}))
+}
+
+func dial(host, address string, opts ...grpc.DialOption) (*Client, error) {
 	target, err := grpcTarget(address)
 	if err != nil {
 		return nil, fmt.Errorf("dialing %s: %w", address, err)
 	}
 	conn, err := grpc.NewClient(target,
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dialing %s: %w", address, err)
 	}
