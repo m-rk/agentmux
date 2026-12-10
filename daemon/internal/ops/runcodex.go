@@ -149,7 +149,7 @@ func sendCodexResume(ctx context.Context, src transcript.Source, addr address.Ad
 		res.SubmittedAt = &now
 		return nil
 	}
-	runRes, err := Env{}.Run(ctx, RunRequest{Address: address.Address{Instance: addr.Instance, Host: addr.Host, Thread: thread}.String(), Text: message, InterruptStalled: true})
+	runRes, err := Env{}.run(ctx, RunRequest{Address: address.Address{Instance: addr.Instance, Host: addr.Host, Thread: thread}.String(), Text: message, InterruptStalled: true})
 	if err != nil {
 		return err
 	}

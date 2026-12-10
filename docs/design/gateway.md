@@ -290,11 +290,16 @@ Each phase is shippable and useful alone.
      has `coalesced: true`. A prompt or someone's typed draft still refuses.
      TUI sessions only: `-doorbell` to an amp instance is refused.
      Local sessions only for now.
-   - Every attempt after validation appends to
+   - Every attempt appends one line to
      `~/.local/state/agentmux/send-audit.jsonl` (0600): time, principal,
      verb, source, address, thread, correlation, byte count, SHA-256 of the
-     delivered text, outcome. Never the text. Sending is refused if the log
-     can't be written.
+     delivered text, outcome. Never the text. Refusals are logged too, with
+     the reason as the outcome: in the instance's run user's log once the
+     instance is found, before that in the caller's own. `sessions run`
+     writes the same line with verb `run` and no principal (a dry run
+     writes none); a send that resumes an amp or codex thread through the
+     run path writes one line, not two. Sending is refused if the
+     instance's log can't be written.
 
    `-json` prints the same object on success and refusal; exit 0 delivered,
    1 refused or failed, 2 usage:

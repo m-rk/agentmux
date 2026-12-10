@@ -256,9 +256,46 @@ func runDryTarget(addr address.Address) error {
 	return nil
 }
 
-// Run starts (or continues) an amp thread on this host. Only amp
-// instances have a run path: every other agent is refused as unsupported.
+// Run starts or continues a run on this host and audits it: each real run,
+// refused or not, writes one entry to the send audit log (AMUX-154), with
+// via "run". A dry run sends nothing and isn't logged.
 func (e Env) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	res, err := e.run(ctx, req)
+	if req.DryRun {
+		return res, err
+	}
+	audit := auditAttempt{via: "run", address: req.Address, thread: res.Thread}
+	audit.bytes, audit.sha256 = safesend.Digest(req.Text)
+	if text, cerr := CleanText(req.Text); cerr == nil {
+		audit.bytes, audit.sha256 = safesend.Digest(text)
+	}
+	if addr, perr := address.Parse(req.Address); perr == nil {
+		audit.address = addr.Session().String()
+		audit.path = auditPathFor(addr)
+		if audit.thread == "" {
+			audit.thread = addr.Thread
+		}
+	}
+	if err != nil {
+		audit.write(refusalOutcome(err))
+		return res, err
+	}
+	outcome := "delivered"
+	switch {
+	case res.Agent == "claude-code" || res.Agent == "opencode":
+	case strings.Contains(req.Address, "#"):
+		outcome = "resumed"
+	default:
+		outcome = "started"
+	}
+	audit.write(outcome, "")
+	return res, nil
+}
+
+// run is Run without the audit entry, for callers that audit the attempt
+// themselves (a send that resumes a thread). Only amp, codex, claude-code
+// and opencode instances have a run path.
+func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 	addr, err := parseLocal(req.Address)
 	if err != nil {
 		return RunResult{}, err

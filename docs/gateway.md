@@ -691,8 +691,8 @@ gateway: principal=orch-box op=send target="web-opencode@hostA" status=200 resul
 ```
 
 `result` is `ok` or the refusal reason. Message text and transcript content
-are never logged; sends are audited by length and hash in the host's send
-audit log, with the principal.
+are never logged; sends and runs, refused or not, are audited by length and
+hash in the host's send audit log, sends with the principal.
 
 ## Troubleshooting
 

@@ -99,7 +99,7 @@ func TestSendAmpResumesNewestRecordedThread(t *testing.T) {
 	}
 	// The audit log says resumed, never delivered: no reader should mistake
 	// this for a terminal paste.
-	audit, err := os.ReadFile(filepath.Join(c.home, ".local", "state", "agentmux", "send-audit.jsonl"))
+	audit, err := os.ReadFile(auditLog(c.home))
 	if err != nil {
 		t.Fatalf("reading audit log: %v", err)
 	}

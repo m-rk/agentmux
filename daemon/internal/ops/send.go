@@ -108,6 +108,11 @@ func CleanText(raw string) (string, error) {
 // result says why it didn't send.
 func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	res := SendResult{Address: req.Address, Correlation: req.Correlation}
+	// Every attempt is audited, refusals included (AMUX-154): in the
+	// instance's run user's log once the instance is known, else in the
+	// caller's own.
+	audit := auditAttempt{principal: req.By, via: req.Via, from: req.From, correlation: req.Correlation, address: req.Address}
+	audit.bytes, audit.sha256 = safesend.Digest(req.Text)
 	finish := func(err error) SendResult {
 		if err != nil {
 			r := AsError(err)
@@ -115,6 +120,23 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 		} else {
 			res.OK = true
 		}
+		audit.thread = res.Thread
+		if res.SHA256 != "" {
+			audit.bytes, audit.sha256 = res.Bytes, res.SHA256
+		}
+		// An amp or codex send resumes the worker's thread through the
+		// run path; its outcome says so, so the audit log never claims a
+		// terminal paste.
+		outcome, detail := "delivered", ""
+		if err != nil {
+			outcome, detail = refusalOutcome(err)
+		} else if res.Agent == "amp" || res.Agent == "codex" {
+			outcome = "resumed"
+			if res.Queued {
+				outcome = "queued"
+			}
+		}
+		audit.write(outcome, detail)
 		return res
 	}
 
@@ -122,6 +144,8 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	if err != nil {
 		return finish(Refuse(safesend.ReasonInvalid, "%v", err))
 	}
+	audit.address = addr.Session().String()
+	audit.path = auditPathFor(addr)
 	res.Thread = addr.Thread
 	prov := safesend.Provenance{Via: req.Via, By: req.By, From: req.From}
 	if err := prov.Validate(); err != nil {
@@ -146,9 +170,9 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	}
 	res.Agent = src.Agent
 
-	// Every attempt past validation is audited; refuse to send at all if the
-	// log can't be written.
-	auditPath := safesend.AuditPath(src.Home)
+	// Refuse to send at all if the log can't be written.
+	auditPath := auditLog(src.Home)
+	audit.path = auditPath
 	if err := checkAuditWritable(auditPath); err != nil {
 		return finish(Refuse(safesend.ReasonFailed, "audit log %s not writable: %v", auditPath, err))
 	}
@@ -167,26 +191,6 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 		}
 	} else {
 		err = e.sendTmux(ctx, addr.Instance, src.Agent, message, req.Wait, req.Confirm, req.Doorbell, &res)
-	}
-	// An amp send resumes the worker's thread through the run path; its
-	// outcome says so, so the audit log never claims a terminal paste.
-	outcome, detail := "delivered", ""
-	if (src.Agent == "amp" || src.Agent == "codex") && err == nil {
-		outcome = "resumed"
-		if res.Queued {
-			outcome = "queued"
-		}
-	}
-	if err != nil {
-		r := AsError(err)
-		outcome, detail = string(r.Reason), r.Detail
-	}
-	if aerr := safesend.Append(auditPath, safesend.AuditEntry{
-		Time: time.Now().UTC(), Principal: prov.By, Via: prov.Via, From: prov.From,
-		Address: addr.Session().String(), Thread: res.Thread, Correlation: req.Correlation,
-		Bytes: res.Bytes, SHA256: res.SHA256, Outcome: outcome, Detail: detail,
-	}); aerr != nil {
-		fmt.Fprintf(os.Stderr, "warning: writing audit log: %v\n", aerr)
 	}
 	return finish(err)
 }
@@ -308,7 +312,7 @@ func sendAmpResume(ctx context.Context, src transcript.Source, addr address.Addr
 	if terr != nil {
 		return terr
 	}
-	runRes, rerr := Env{}.Run(ctx, RunRequest{Address: address.Address{Instance: addr.Instance, Host: addr.Host, Thread: thread}.String(), Text: message, InterruptStalled: true})
+	runRes, rerr := Env{}.run(ctx, RunRequest{Address: address.Address{Instance: addr.Instance, Host: addr.Host, Thread: thread}.String(), Text: message, InterruptStalled: true})
 	if rerr != nil {
 		return rerr
 	}

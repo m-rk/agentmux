@@ -350,8 +350,13 @@ type AuditEntry struct {
 	Correlation string    `json:"correlation,omitempty"`
 	Bytes       int       `json:"bytes"`
 	SHA256      string    `json:"sha256"`
-	Outcome     string    `json:"outcome"` // "delivered", "resumed" (an amp send continued the worker's thread), or the refusal Reason
-	Detail      string    `json:"detail,omitempty"`
+	// Outcome is "delivered" (pasted into a TUI), "resumed" (a send or run
+	// continued an amp or codex thread), "started" (a run began a new one),
+	// "queued" (a codex send queued for a busy thread), or the refusal
+	// Reason. Every send and every real run writes one entry, refused or
+	// not; a run's Via is "run".
+	Outcome string `json:"outcome"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // Digest returns the size and hex SHA-256 recorded for text.
