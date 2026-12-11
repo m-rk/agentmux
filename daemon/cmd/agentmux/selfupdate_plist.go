@@ -4,12 +4,13 @@ import (
 	"fmt"
 
 	"github.com/m-rk/agentmux/daemon/internal/launchagent"
+	"github.com/m-rk/agentmux/daemon/internal/selfupdate"
 )
 
 // selfUpdateLabel is the per-user LaunchAgent that pulls new main every
 // 10 minutes (AMUX-29). The com.m-rk namespace keeps it beside the
 // doctor and gc agents, away from instance labels (com.agentmux.<name>).
-const selfUpdateLabel = "com.m-rk.agentmux.self-update"
+const selfUpdateLabel = selfupdate.JobLabel
 
 // selfUpdateInterval is the launchd StartInterval in seconds: 10 minutes,
 // so a merge to main reaches the Mac within 10 minutes.

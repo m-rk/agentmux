@@ -73,6 +73,41 @@ and installs atomically (temp file, then rename). See AMUX-29.
   change the default of 3. The asks forum and mention user must be configured
   in `~/.config/agentmux/discord.yaml`.
 
+## Checking an update before it ships
+
+`sessions ship <host>` first asks the host to dry-run the update
+(AMUX-91), and publishes only when it passes. A bug that only the host's
+real config shows (a template whose workdir is not a Git checkout, a
+short instance name) then stops the ship, instead of reaching the host
+and rolling back every 10 minutes.
+
+1. The hub sends `selfupdate-check` with the commits. The host's gateway
+   records a request in `~/.agentmux/self-update/checks/` and kickstarts
+   the self-update job, so the check need not wait for the next run.
+2. The run checks requested commits before it installs anything: the same
+   fetch, `origin/main` ancestry check, `go vet` and build as an install,
+   then the candidate binary runs the install's smoke check (daemon,
+   gateway, every template, its own gc and probe jobs) against the host's
+   real daemon. Nothing is installed or restarted. mergentic's check is
+   the build plus `--version`. The result is written back for the hub and
+   logged as `checked <repo>@<sha>: pass` or
+   `check failed <repo>@<sha>: <reason>`.
+3. The hub polls until every repo passed or one failed. It prints the
+   check before it publishes. On a fail, or no result within
+   `-check-timeout` (default 20 minutes), it publishes nothing, exits 1,
+   and opens an ask in the same forum as the repeated-failure alert.
+
+Smoke warnings do not fail a check; they are shown with the pass.
+`agentmux self-update check repo@sha ...` runs the same check on the host
+itself, in the foreground.
+
+For an emergency, or a host whose gateway predates the check (it answers
+`no such route`), publish without it and say why:
+
+```sh
+agentmux sessions ship -skip-check "host predates the check" <host> agentmux@<sha>
+```
+
 ## Host setup (once, by hand on the Mac)
 
 No personal paths, hostnames or usernames live in the repo; configure
@@ -103,6 +138,8 @@ prints installed vs shipped per repo on the host itself.
 
 1. The orchestrator records the shipped commit per repo:
    `agentmux sessions ship <host> agentmux@<sha> mergentic@<sha>`.
+   The host checks the commits first and only a pass is recorded (see
+   "Checking an update before it ships").
 2. Within 10 minutes the launchd job installs it and writes
    `deployed <repo>@<sha>` to its log.
 3. The orchestrator confirms with `agentmux sessions versions <host>`

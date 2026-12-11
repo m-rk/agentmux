@@ -49,6 +49,8 @@ type fakeBackend struct {
 	targets     [][]probe.Target
 	logLines    []string
 	logErr      error
+	checks      map[string]gatewayapi.SelfUpdateCheckResult
+	checkReqs   []map[string]string
 }
 
 func (f *fakeBackend) Host() string { return "hostA" }

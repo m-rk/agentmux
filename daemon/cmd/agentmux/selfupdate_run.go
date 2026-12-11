@@ -18,6 +18,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/address"
 	"github.com/m-rk/agentmux/daemon/internal/daemoninstall"
 	"github.com/m-rk/agentmux/daemon/internal/gateway"
+	"github.com/m-rk/agentmux/daemon/internal/gatewayapi"
 	"github.com/m-rk/agentmux/daemon/internal/gatewayclient"
 	"github.com/m-rk/agentmux/daemon/internal/hostsconfig"
 	"github.com/m-rk/agentmux/daemon/internal/ops"
@@ -233,6 +234,13 @@ func recordSmokeWarning(home, sha, warning string) error {
 // local host. It creates nothing. It then checks the scheduled jobs, as
 // warnings only (selfUpdateSmokeJobs).
 func selfUpdateSmoke(cfg selfUpdateHostConfig) ([]string, error) {
+	return selfUpdateSmokeWith(cfg, cfg.AgentmuxBin, daemoninstall.GCJobArgs)
+}
+
+// selfUpdateSmokeWith is selfUpdateSmoke with the binary whose scheduled
+// jobs are checked named: the installed one after an install, the
+// candidate in a check (AMUX-91).
+func selfUpdateSmokeWith(cfg selfUpdateHostConfig, bin string, gcJob func() (string, []string, error)) ([]string, error) {
 	sock := cfg.GatewaySocket
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -243,7 +251,7 @@ func selfUpdateSmoke(cfg selfUpdateHostConfig) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(warnings, selfUpdateSmokeJobs(ctx, cfg.AgentmuxBin, daemoninstall.GCJobArgs, runSmokeCommand)...), nil
+	return append(warnings, selfUpdateSmokeJobs(ctx, bin, gcJob, runSmokeCommand)...), nil
 }
 
 // smokeRunner runs one command and returns its combined output.
@@ -451,56 +459,78 @@ func shortSHA(sha string) string {
 // runSessionsShip is `agentmux sessions ship`: publish the shipped commit
 // per repo to a host's gate through its gateway (locally: straight to
 // the gate file). The Mac updater installs up to that commit and no
-// further. Exit 0 published, 1 refused or failed, 2 usage.
+// further. First the host dry-runs the update to those commits (AMUX-91):
+// only a pass publishes. Exit 0 published, 1 refused or failed, 2 usage.
 func runSessionsShip(args []string) {
 	fs := flag.NewFlagSet("sessions ship", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "print machine-readable JSON")
 	hostsPath := fs.String("hosts", hostsconfig.DefaultPath(), "hosts.yaml with the gateway URL of other hosts")
+	skip := fs.String("skip-check", "", "publish without the host's update check; give the reason (emergencies, or a host too old to check)")
+	timeout := fs.Duration("check-timeout", defaultShipCheckTimeout, "how long to wait for the host's update check")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: agentmux sessions ship [-json] [-hosts PATH] <host> [repo@sha ...]")
+		fmt.Fprintln(os.Stderr, shipUsage)
 		os.Exit(2)
 	}
 	commits, err := parseShipCommits(fs.Args()[1:])
 	if err != nil {
-		failShip(*jsonOut, fs.Arg(0), "invalid", err.Error())
+		failShip(*jsonOut, fs.Arg(0), "invalid", err.Error(), nil)
 	}
 	host := fs.Arg(0)
+	opt := shipOptions{
+		SkipReason: strings.TrimSpace(*skip),
+		Timeout:    *timeout,
+		Progress:   func(line string) { fmt.Fprintln(os.Stderr, line) },
+	}
+	var check shipCheckFunc
+	var publish func(context.Context) (map[string]string, error)
 	if host == "local" || host == address.LocalHostName() {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			failShip(*jsonOut, host, "failed", err.Error())
+			failShip(*jsonOut, host, "failed", err.Error(), nil)
 		}
-		gate, err := publishShipLocal(home, commits)
+		check = func(_ context.Context, commits map[string]string) (gatewayapi.SelfUpdateCheckResponse, error) {
+			got, err := gateway.SelfUpdateCheck(home, commits, time.Now(), gateway.StartSelfUpdateJob)
+			return gatewayapi.SelfUpdateCheckResponse{Host: host, Checks: got}, err
+		}
+		publish = func(context.Context) (map[string]string, error) { return publishShipLocal(home, commits) }
+	} else {
+		cfg, err := hostsconfig.Load(*hostsPath)
 		if err != nil {
-			e := ops.AsError(err)
-			failShip(*jsonOut, host, e.Reason, e.Detail)
+			failShip(*jsonOut, host, "failed", err.Error(), nil)
 		}
-		printShip(*jsonOut, host, gate)
-		return
-	}
-	cfg, err := hostsconfig.Load(*hostsPath)
-	if err != nil {
-		failShip(*jsonOut, host, "failed", err.Error())
-	}
-	var baseURL string
-	for _, h := range cfg.Hosts {
-		if h.Name == host {
-			baseURL = h.Gateway
+		var baseURL string
+		for _, h := range cfg.Hosts {
+			if h.Name == host {
+				baseURL = h.Gateway
+			}
+		}
+		if baseURL == "" {
+			failShip(*jsonOut, host, "not_found", fmt.Sprintf("host %q has no gateway in %s", host, *hostsPath), nil)
+		}
+		client := &gatewayclient.Client{BaseURL: baseURL, HTTP: &http.Client{}, Host: host}
+		check = client.SelfUpdateCheck
+		publish = func(context.Context) (map[string]string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.QueryTimeout)
+			defer cancel()
+			res, err := client.ShipPublish(ctx, commits)
+			return res.Shipped, err
 		}
 	}
-	if baseURL == "" {
-		failShip(*jsonOut, host, "not_found", fmt.Sprintf("host %q has no gateway in %s", host, *hostsPath))
+	report, err := shipWithCheck(context.Background(), host, commits, opt, check, publish)
+	if !*jsonOut && report.Check != nil {
+		for _, line := range shipCheckLines(host, commits, *report.Check) {
+			fmt.Println(line)
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.QueryTimeout)
-	defer cancel()
-	res, err := (&gatewayclient.Client{BaseURL: baseURL, HTTP: &http.Client{}, Host: host}).ShipPublish(ctx, commits)
 	if err != nil {
-		e := ops.AsError(err)
-		failShip(*jsonOut, host, e.Reason, e.Detail)
+		reason, detail := asShipError(err)
+		failShip(*jsonOut, host, reason, detail, &report)
 	}
-	printShip(*jsonOut, host, res.Shipped)
+	printShip(*jsonOut, host, report)
 }
+
+const shipUsage = "usage: agentmux sessions ship [-json] [-hosts PATH] [-check-timeout D] [-skip-check REASON] <host> [repo@sha ...]"
 
 // parseShipCommits reads repo@sha args into the gate map.
 func parseShipCommits(args []string) (map[string]string, error) {
@@ -515,23 +545,34 @@ func parseShipCommits(args []string) (map[string]string, error) {
 	return out, nil
 }
 
-func failShip(jsonOut bool, host string, reason, detail any) {
+func failShip(jsonOut bool, host string, reason, detail any, report *shipReport) {
 	if jsonOut {
-		writeJSON(map[string]any{"ok": false, "host": host, "reason": reason, "detail": detail})
+		out := map[string]any{"ok": false, "host": host, "reason": reason, "detail": detail}
+		if report != nil && report.Check != nil {
+			out["check"] = report.Check
+		}
+		writeJSON(out)
 	} else {
 		fmt.Fprintf(os.Stderr, "not shipped %s: %s: %s\n", host, reason, detail)
 	}
 	os.Exit(1)
 }
 
-func printShip(jsonOut bool, host string, gate map[string]string) {
+func printShip(jsonOut bool, host string, report shipReport) {
 	if jsonOut {
-		writeJSON(map[string]any{"ok": true, "host": host, "shipped": gate})
+		out := map[string]any{"ok": true, "host": host, "shipped": report.Shipped}
+		if report.Check != nil {
+			out["check"] = report.Check
+		}
+		if report.CheckSkipped != "" {
+			out["check_skipped"] = report.CheckSkipped
+		}
+		writeJSON(out)
 		return
 	}
 	fmt.Printf("shipped on %s:\n", host)
 	for _, repo := range selfupdate.Repos {
-		fmt.Printf("  %-10s %s\n", repo, shortSHA(gate[repo]))
+		fmt.Printf("  %-10s %s\n", repo, shortSHA(report.Shipped[repo]))
 	}
 }
 

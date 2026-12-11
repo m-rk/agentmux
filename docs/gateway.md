@@ -71,7 +71,7 @@ Each entry of the array is a grant object:
 
 | field      | meaning |
 |------------|---------|
-| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `runners` |
+| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `selfupdate-check`, `runners` |
 | `sessions` | `path.Match` patterns over `<instance>@<host>`; `*` does not match `/` |
 
 Entries add up: a call is allowed if any one entry allows it. There is no
@@ -592,12 +592,20 @@ POST /v1/versions
 
 POST /v1/selfupdate-log
 {"lines": 50}
+
+POST /v1/selfupdate-check
+{"commits": {"agentmux": "2fe1a235a6f68f54bafcdcf2479e85c97b47a32e"}}
 ```
 
 `ship-publish` merges into the gate and echoes it; unknown repos and
 malformed shas are dropped. `versions` answers the installed commit
 per repo plus the host. `selfupdate-log` tails the updater's event
-log, including the `deployed <repo>@<sha>` line. From a shell:
+log, including the `deployed <repo>@<sha>` line. `selfupdate-check`
+asks the host to dry-run an update to the named commits and answers each
+repo's check (`requested`, `running`, `pass` or `fail`, with the reason
+and any smoke warnings); asking again for the same commits polls it. A
+grant with `ship-publish` also allows `selfupdate-check`, so a hub that
+publishes needs no policy change to check first. From a shell:
 
 ```sh
 agentmux sessions ship my-mac agentmux@2fe1a235a6f68f54bafcdcf2479e85c97b47a32e

@@ -43,6 +43,8 @@ const selfUpdateUsage = `usage:
                                install the every-10-minutes pull updater (macOS user LaunchAgent)
   agentmux self-update run      fetch origin/main and install up to the shipped commit (run by launchd)
   agentmux self-update status   show the installed vs shipped commits per repo
+  agentmux self-update check [-json] repo@sha ...
+                               build a candidate and run the install's smoke checks, installing nothing
   agentmux deploy begin|end     hold/release the lock the updater skips on (a mid-deploy session)`
 
 // runSelfUpdateCmd is `agentmux self-update`: the pull-based updater for
@@ -63,6 +65,10 @@ func runSelfUpdateCmd(args []string) {
 		runSelfUpdateStage2(args[1:])
 	case "status":
 		runSelfUpdateStatus(args[1:])
+	case "check":
+		runSelfUpdateCheck(args[1:])
+	case selfUpdateCheckStageCommand:
+		runSelfUpdateCheckStage(args[1:])
 	default:
 		fmt.Fprintln(os.Stderr, selfUpdateUsage)
 		os.Exit(2)
@@ -264,6 +270,10 @@ func runSelfUpdateRun(args []string) {
 	if err != nil {
 		log.Fatalf("self-update run: %v", err)
 	}
+	// Checks the hub requested go first: a ship waits on them, and they
+	// install nothing. Any requested while this run installs go after.
+	runPendingSelfUpdateChecks(home, cfg)
+	defer runPendingSelfUpdateChecks(home, cfg)
 	repos := []selfUpdateRepo{
 		{name: "agentmux", url: cfg.AgentmuxURL, dir: cfg.AgentmuxDir},
 		{name: "mergentic", url: cfg.MergenticURL, dir: cfg.MergenticDir},
@@ -296,55 +306,12 @@ func selfUpdateOneRepo(home string, cfg selfUpdateHostConfig, r selfUpdateRepo, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	run := func(dir string, name string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-		}
-		return string(out), nil
-	}
-	goBin, err := resolveSelfUpdateGo(cfg.GoBin, os.Getenv("PATH"))
+	bin, goBin, cleanup, err := selfUpdateFetchBuild(ctx, cfg, r, wantSHA)
+	defer cleanup()
 	if err != nil {
 		return recordFail(home, r.name, wantSHA, err.Error())
-	}
-	if _, err := os.Stat(filepath.Join(r.dir, ".git")); err != nil {
-		if _, err := run("", "git", "clone", r.url, r.dir); err != nil {
-			return recordFail(home, r.name, wantSHA, fmt.Sprintf("clone: %v", err))
-		}
-	}
-	if _, err := run(r.dir, "git", "fetch", "origin", "main"); err != nil {
-		return recordFail(home, r.name, wantSHA, fmt.Sprintf("fetch: %v", err))
-	}
-	// Safety: install only commits on origin/main. merge-base --is-ancestor
-	// proves wantSHA is reachable from origin/main (i.e. it really is on
-	// main, not some other ref the gate was tricked into naming).
-	if _, err := run(r.dir, "git", "merge-base", "--is-ancestor", wantSHA, "origin/main"); err != nil {
-		return recordFail(home, r.name, wantSHA, fmt.Sprintf("not on origin/main: %v", err))
-	}
-	workdir, err := os.MkdirTemp("", "self-update-"+r.name+"-")
-	if err != nil {
-		return recordFail(home, r.name, wantSHA, err.Error())
-	}
-	defer os.RemoveAll(workdir)
-	if _, err := run(r.dir, "git", "worktree", "add", "--detach", workdir, wantSHA); err != nil {
-		return recordFail(home, r.name, wantSHA, fmt.Sprintf("worktree: %v", err))
-	}
-	defer run(r.dir, "git", "worktree", "remove", "--force", workdir)
-	moduleDir, err := selfUpdateModuleDir(workdir)
-	if err != nil {
-		return recordFail(home, r.name, wantSHA, err.Error())
-	}
-	if out, err := run(moduleDir, goBin, "vet", "./..."); err != nil {
-		return recordFail(home, r.name, wantSHA, fmt.Sprintf("go vet: %v: %s", err, strings.TrimSpace(out)))
 	}
 	cfg.GoBin = goBin
-	bin, err := selfUpdateBuild(r.name, cfg, workdir, moduleDir, run)
-	if err != nil {
-		return recordFail(home, r.name, wantSHA, err.Error())
-	}
 	if r.name == "agentmux" {
 		oldBin, err := os.Executable()
 		if err != nil {
@@ -363,6 +330,70 @@ func selfUpdateOneRepo(home string, cfg selfUpdateHostConfig, r selfUpdateRepo, 
 	return nil
 }
 
+// selfUpdateFetchBuild fetches r, proves sha is on origin/main, checks it
+// out in a temporary worktree, vets and builds it. It returns the built
+// binary and the Go it used; cleanup removes the worktree and is safe to
+// call on every path. An install and a candidate check (AMUX-91) share it,
+// so a check fails exactly where the install would.
+func selfUpdateFetchBuild(ctx context.Context, cfg selfUpdateHostConfig, r selfUpdateRepo, sha string) (bin, goBin string, cleanup func(), err error) {
+	var cleanups []func()
+	cleanup = func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+	run := func(dir string, name string, args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return string(out), nil
+	}
+	goBin, err = resolveSelfUpdateGo(cfg.GoBin, os.Getenv("PATH"))
+	if err != nil {
+		return "", "", cleanup, err
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, ".git")); err != nil {
+		if _, err := run("", "git", "clone", r.url, r.dir); err != nil {
+			return "", "", cleanup, fmt.Errorf("clone: %v", err)
+		}
+	}
+	if _, err := run(r.dir, "git", "fetch", "origin", "main"); err != nil {
+		return "", "", cleanup, fmt.Errorf("fetch: %v", err)
+	}
+	// Safety: install only commits on origin/main. merge-base --is-ancestor
+	// proves sha is reachable from origin/main (i.e. it really is on
+	// main, not some other ref the gate was tricked into naming).
+	if _, err := run(r.dir, "git", "merge-base", "--is-ancestor", sha, "origin/main"); err != nil {
+		return "", "", cleanup, fmt.Errorf("not on origin/main: %v", err)
+	}
+	workdir, err := os.MkdirTemp("", "self-update-"+r.name+"-")
+	if err != nil {
+		return "", "", cleanup, err
+	}
+	cleanups = append(cleanups, func() { os.RemoveAll(workdir) })
+	if _, err := run(r.dir, "git", "worktree", "add", "--detach", workdir, sha); err != nil {
+		return "", "", cleanup, fmt.Errorf("worktree: %v", err)
+	}
+	cleanups = append(cleanups, func() { run(r.dir, "git", "worktree", "remove", "--force", workdir) })
+	moduleDir, err := selfUpdateModuleDir(workdir)
+	if err != nil {
+		return "", "", cleanup, err
+	}
+	if out, err := run(moduleDir, goBin, "vet", "./..."); err != nil {
+		return "", "", cleanup, fmt.Errorf("go vet: %v: %s", err, strings.TrimSpace(out))
+	}
+	cfg.GoBin = goBin
+	bin, err = selfUpdateBuild(r.name, cfg, workdir, moduleDir, run)
+	if err != nil {
+		return "", "", cleanup, err
+	}
+	return bin, goBin, cleanup, nil
+}
+
 // selfUpdateHandoff lets the candidate run stage two, which owns the smoke
 // check and install. Stage one remains responsible for the hard timeout and
 // restoring the previous executable if stage two exits unsuccessfully.
@@ -373,17 +404,7 @@ func selfUpdateHandoff(candidate, oldBin string, cfg selfUpdateHostConfig, recov
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), selfUpdateStage2Timeout)
 	defer cancel()
-	args := []string{"self-update", selfUpdateStage2Command, "-from", oldBin}
-	for _, f := range []struct{ name, value string }{
-		{"-agentmux-url", cfg.AgentmuxURL}, {"-mergentic-url", cfg.MergenticURL},
-		{"-agentmux-dir", cfg.AgentmuxDir}, {"-mergentic-dir", cfg.MergenticDir},
-		{"-agentmux-bin", cfg.AgentmuxBin}, {"-mergentic-bin", cfg.MergenticBin},
-		{"-agents-bin-dir", cfg.AgentsBinDir}, {"-socket", cfg.GatewaySocket}, {"-go-bin", cfg.GoBin},
-	} {
-		if f.value != "" {
-			args = append(args, f.name, f.value)
-		}
-	}
+	args := append([]string{"self-update", selfUpdateStage2Command, "-from", oldBin}, selfUpdateConfigArgs(cfg)...)
 	cmd := exec.CommandContext(ctx, candidate, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		cause := fmt.Errorf("stage two: %w: %s", err, strings.TrimSpace(string(out)))
@@ -402,6 +423,23 @@ func selfUpdateHandoff(candidate, oldBin string, cfg selfUpdateHostConfig, recov
 	}
 	_ = os.Remove(backup)
 	return nil
+}
+
+// selfUpdateConfigArgs passes the host config on to a candidate binary as
+// flags, so its stage runs with exactly this run's config.
+func selfUpdateConfigArgs(cfg selfUpdateHostConfig) []string {
+	var args []string
+	for _, f := range []struct{ name, value string }{
+		{"-agentmux-url", cfg.AgentmuxURL}, {"-mergentic-url", cfg.MergenticURL},
+		{"-agentmux-dir", cfg.AgentmuxDir}, {"-mergentic-dir", cfg.MergenticDir},
+		{"-agentmux-bin", cfg.AgentmuxBin}, {"-mergentic-bin", cfg.MergenticBin},
+		{"-agents-bin-dir", cfg.AgentsBinDir}, {"-socket", cfg.GatewaySocket}, {"-go-bin", cfg.GoBin},
+	} {
+		if f.value != "" {
+			args = append(args, f.name, f.value)
+		}
+	}
+	return args
 }
 
 func restoreStageOneBackup(backup, dst string) error {

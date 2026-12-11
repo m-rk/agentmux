@@ -14,6 +14,14 @@ func (c *Client) ShipPublish(ctx context.Context, commits map[string]string) (ga
 	return out, err
 }
 
+// SelfUpdateCheck asks the host to dry-run an update to commits, or polls
+// the check it already started (AMUX-91).
+func (c *Client) SelfUpdateCheck(ctx context.Context, commits map[string]string) (gatewayapi.SelfUpdateCheckResponse, error) {
+	var out gatewayapi.SelfUpdateCheckResponse
+	err := c.call(ctx, gatewayapi.OpSelfUpdateCheck, QueryTimeout, gatewayapi.SelfUpdateCheckRequest{Commits: commits}, &out)
+	return out, err
+}
+
 // Versions reports the installed commit per repo on the host.
 func (c *Client) Versions(ctx context.Context) (gatewayapi.VersionsResponse, error) {
 	var out gatewayapi.VersionsResponse
