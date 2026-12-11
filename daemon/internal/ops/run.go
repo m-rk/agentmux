@@ -89,6 +89,9 @@ type RunResult struct {
 	// happen, dry-run only.
 	DryRun bool     `json:"dry_run,omitempty"`
 	Plan   []string `json:"plan,omitempty"`
+	// Warnings are problems that did not stop the run, such as a codex
+	// run whose pre-run fetch of origin failed.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AmpModeInfo is the effective amp mode for `sessions status -json`.

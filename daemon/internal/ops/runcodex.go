@@ -38,7 +38,7 @@ func (e Env) runCodex(ctx context.Context, req RunRequest, addr address.Address,
 	if sandbox == "" {
 		sandbox = fields["AGENTMUX_CODEX_SANDBOX"]
 	}
-	argv, err := session.CodexRunArgs(session.CodexRunOptions{
+	opts := session.CodexRunOptions{
 		Workdir:     workdir,
 		Model:       model,
 		Effort:      effort,
@@ -46,7 +46,8 @@ func (e Env) runCodex(ctx context.Context, req RunRequest, addr address.Address,
 		AddDirs:     session.CodexAddDirs(fields[session.CodexAddDirsKey]),
 		AllowUnsafe: fields[session.CodexUnsafeSandboxEnv] == "1",
 		Task:        strings.HasPrefix(addr.Instance, "task-"),
-	}, thread)
+	}
+	argv, err := session.CodexRunArgs(opts, thread)
 	if err != nil {
 		return RunResult{}, Refuse(safesend.ReasonInvalid, "%v", err)
 	}
@@ -85,6 +86,20 @@ func (e Env) runCodex(ctx context.Context, req RunRequest, addr address.Address,
 			session.StopCodexRuns(addr.Instance, workdir)
 		}
 	}
+	// A workspace-write thread can make its own worktree and commit there
+	// (AMUX-155): grant the git dirs that takes and fetch origin for it,
+	// since the sandbox has no network.
+	var warnings []string
+	if session.EffectiveCodexSandbox(sandbox) == session.DefaultCodexSandbox {
+		var dirs []string
+		dirs, warnings = e.codexWorktreeAccess(ctx, src.Home, workdir)
+		if len(dirs) > 0 {
+			opts.AddDirs = appendUniqueAll(opts.AddDirs, dirs)
+			if argv, err = session.CodexRunArgs(opts, thread); err != nil {
+				return RunResult{}, Refuse(safesend.ReasonInvalid, "%v", err)
+			}
+		}
+	}
 	id, err := session.StartCodexRun(ctx, addr.Instance, argv, text, workdir, logPath)
 	if err != nil {
 		return RunResult{}, Refuse(safesend.ReasonFailed, "codex: %v", err)
@@ -96,7 +111,69 @@ func (e Env) runCodex(ctx context.Context, req RunRequest, addr address.Address,
 		_ = os.Rename(logPath, session.CodexRunLogPath(src.Home, addr.Instance, id))
 	}
 	full := address.Address{Instance: addr.Instance, Host: addr.Host, Thread: id}
-	return RunResult{OK: true, Address: full.String(), Agent: "codex", Thread: id, ThreadID: id, State: "running"}, nil
+	return RunResult{OK: true, Address: full.String(), Agent: "codex", Thread: id, ThreadID: id, State: "running", Warnings: warnings}, nil
+}
+
+// codexPreFetchTimeout bounds the fetch of origin before a codex run.
+const codexPreFetchTimeout = 60 * time.Second
+
+// codexWorktreeAccess prepares a workspace-write codex run in a git checkout
+// to make its own worktree under ~/<repo>-worktrees and commit there
+// (AMUX-155), without danger-full-access. It returns the directories to
+// grant: the repo's shared worktrees, objects, refs and logs dirs (codex
+// keeps a directory named .git read-only even when granted, so its config
+// and hooks stay read-only) and the worktrees root, both created if
+// missing. The sandbox has no network, so origin is fetched here, outside
+// it; a failed fetch is a warning, not a refusal.
+//
+// When the repo turns on per-worktree config (extensions.worktreeConfig),
+// a writable worktrees dir would let the thread write another worktree's
+// config.worktree (a hooks path, for one), so the worktree grants are left
+// out and the thread can only commit where it already may.
+func (e Env) codexWorktreeAccess(ctx context.Context, home, workdir string) (dirs, warnings []string) {
+	if home == "" || workdir == "" {
+		return nil, nil
+	}
+	common, err := e.git(ctx, workdir, "rev-parse", "--git-common-dir")
+	if err != nil || common == "" {
+		return nil, nil // not a git checkout: nothing to grant
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(workdir, common)
+	}
+	common = filepath.Clean(common)
+	if on, _ := e.git(ctx, workdir, "config", "--bool", "--get", "extensions.worktreeConfig"); on == "true" {
+		return nil, []string{"the repo turns on per-worktree config, so the thread may not create worktrees; make one with `sessions create` instead"}
+	}
+	repo := filepath.Base(common)
+	if repo == ".git" {
+		repo = filepath.Base(filepath.Dir(common))
+	}
+	repo = strings.TrimSuffix(repo, ".git")
+	root := filepath.Join(home, repo+"-worktrees")
+	admin := filepath.Join(common, "worktrees")
+	for _, d := range []string{admin, root} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			warnings = append(warnings, "the thread cannot create worktrees: "+err.Error())
+			return nil, warnings
+		}
+	}
+	dirs = []string{admin, filepath.Join(common, "objects"), filepath.Join(common, "refs"), filepath.Join(common, "logs"), root}
+	if _, err := e.git(ctx, workdir, "remote", "get-url", "origin"); err == nil {
+		fctx, cancel := context.WithTimeout(ctx, codexPreFetchTimeout)
+		defer cancel()
+		if _, err := e.git(fctx, workdir, "fetch", "--quiet", "origin"); err != nil {
+			warnings = append(warnings, "fetching origin before the run failed, so origin's refs may be old: "+err.Error())
+		}
+	}
+	return dirs, warnings
+}
+
+func appendUniqueAll(list, more []string) []string {
+	for _, v := range more {
+		list = appendUnique(list, v)
+	}
+	return list
 }
 
 // codexStatus fills a status result for a codex instance: with a thread

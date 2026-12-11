@@ -61,6 +61,22 @@ func CodexAddDirs(value string) []string {
 // the design's recommended workspace-write.
 const DefaultCodexSandbox = "workspace-write"
 
+// EffectiveCodexSandbox is the mode a run with sandbox set uses.
+func EffectiveCodexSandbox(sandbox string) string {
+	if s := strings.TrimSpace(sandbox); s != "" {
+		return s
+	}
+	return DefaultCodexSandbox
+}
+
+// CodexGitEnv is set on every codex run. A new branch made from a remote
+// branch would record its upstream in .git/config, which the sandbox keeps
+// read-only, so `git worktree add -b NAME PATH origin/main` would fail and
+// roll back; with automatic upstream setup off it succeeds (AMUX-155).
+// GIT_CONFIG_PARAMETERS, not GIT_CONFIG_KEY_*, because codex drops
+// variables whose names contain KEY from its shells.
+var CodexGitEnv = []string{"GIT_CONFIG_PARAMETERS='branch.autosetupmerge'='false'"}
+
 // codexRunStartTimeout bounds waiting for thread.started, which codex
 // prints right after launch; a missing one means the CLI failed (bad model,
 // no login), so the run is refused instead of returning a phantom thread.
@@ -322,6 +338,7 @@ func QueueCodexMessage(ctx context.Context, instance, thread, message string) er
 func codexRunCommand(ctx context.Context, instance string, argv []string) *exec.Cmd {
 	cmd := runas.CurrentUserCommandContext(ctx, "codex", argv...)
 	cmd.Env = append(cmd.Env, AmpRunEnv(instance)...)
+	cmd.Env = append(cmd.Env, CodexGitEnv...)
 	// The instance's stored launch env (telemetry) and private Go cache; a
 	// registry that can't be read just means none.
 	if fields, err := registry(instance); err == nil {

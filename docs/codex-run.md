@@ -109,6 +109,30 @@ and `.git/hooks` stay read-only (a worker's write to either fails), so it
 cannot change config or plant a hook. Existing instances keep the add-dirs they
 were created with; recreate them to pick up the grant.
 
+### Making a worktree from a run
+
+A `workspace-write` run in a Git checkout can also make its own worktree and
+commit there, without `danger-full-access` (AMUX-155). Before it starts the
+thread, the run:
+
+- grants the repo's shared `worktrees`, `objects`, `refs` and `logs` dirs and
+  `~/<repo>-worktrees`, creating `.git/worktrees` and the worktrees root if
+  they are missing (the sandbox could not create them inside `.git`);
+- fetches `origin` outside the sandbox, which has no network, so the thread
+  starts from a fresh `origin/main`. A failed fetch is a warning on the run,
+  not a refusal;
+- turns off automatic upstream tracking for the thread's git
+  (`branch.autosetupmerge=false` through `GIT_CONFIG_PARAMETERS`), because
+  recording an upstream writes `.git/config`, which stays read-only. Without
+  it `git worktree add -b NAME PATH origin/main` fails and rolls back.
+
+So the thread runs `git worktree add -b NAME ~/<repo>-worktrees/NAME
+origin/main`, then commits in it. It cannot fetch or push itself. A
+`read-only` run gets none of this. A repo with per-worktree config
+(`extensions.worktreeConfig`) gets no worktree grants and a warning: a writable
+worktrees dir would let the thread set another worktree's hooks path. Make
+the worktree with `sessions create` there instead.
+
 ### Full project tests from a Codex task
 
 Inside a Codex task session run `agentmux sessions check`. The CLI sends only

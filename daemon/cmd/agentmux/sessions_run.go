@@ -117,6 +117,9 @@ func runSessionsRun(args []string) {
 		}
 		return
 	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 	if res.ThreadURL == "" {
 		fmt.Printf("thread   %s\nstate    %s\n", res.Address, res.State)
 		return
