@@ -103,11 +103,14 @@ func TestRenderSelfUpdatePlist(t *testing.T) {
 			t.Errorf("plist missing %q:\n%s", want, plist)
 		}
 	}
-	// No personal paths leak from the template itself: everything
-	// host-specific arrives through cfg.
-	if strings.Contains(renderSelfUpdatePlistForTest(selfUpdateHostConfig{}),
-		"harley-mini") {
-		t.Errorf("template contains a hostname")
+	// No host-specific values leak from the template itself: everything
+	// host-specific arrives through cfg, so an empty config renders no
+	// URL, home path or checkout.
+	empty := renderSelfUpdatePlist("/opt/agentmux/agentmux", selfUpdateHostConfig{}, "/opt/agentmux/log")
+	for _, leak := range []string{"https://", "/Users/", "/home/"} {
+		if strings.Contains(empty, leak) {
+			t.Errorf("template with an empty config contains %q", leak)
+		}
 	}
 }
 

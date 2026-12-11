@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# scripts/check: the repo's check command.
+#
+# Leak check: this repo is public (see AGENTS.md, "This repo is public").
+# Fail when a tracked file, or the message of a commit not yet on the base
+# branch, contains a string from the operator's private denylist. The
+# denylist lives outside the repo:
+#
+#   $AGENTMUX_PRIVATE_DENYLIST, or ~/.config/agentmux/private-denylist
+#
+# One literal string per line, matched case-insensitively; blank lines and
+# lines starting with # are skipped. No denylist file: print a notice and
+# pass. A hit is reported by file and line (or commit) and denylist line
+# number, never by the string itself, so the output leaks nothing either.
+#
+# LEAK_CHECK_BASE names the base for the commit-message scan (default
+# origin/main; skipped when it does not resolve).
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+denylist=${AGENTMUX_PRIVATE_DENYLIST:-${HOME:-}/.config/agentmux/private-denylist}
+if [[ ! -f "$denylist" ]]; then
+	echo "leak check: no denylist at $denylist; skipping (set AGENTMUX_PRIVATE_DENYLIST to check)"
+	exit 0
+fi
+
+base=${LEAK_CHECK_BASE:-origin/main}
+commits=()
+if git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+	mapfile -t commits < <(git rev-list "$base..HEAD")
+else
+	echo "leak check: base $base does not resolve; commit messages not checked"
+fi
+
+hits=0
+entries=0
+n=0
+while IFS= read -r line || [[ -n "$line" ]]; do
+	n=$((n + 1))
+	entry=${line%$'\r'}
+	# Trim surrounding whitespace; skip blanks and comments.
+	entry="${entry#"${entry%%[![:space:]]*}"}"
+	entry="${entry%"${entry##*[![:space:]]}"}"
+	[[ -z "$entry" || "$entry" == \#* ]] && continue
+	entries=$((entries + 1))
+	while IFS= read -r where; do
+		[[ -z "$where" ]] && continue
+		echo "leak check: $where matches denylist line $n"
+		hits=$((hits + 1))
+	done < <(git grep -I -n -i -F -e "$entry" -- . | awk -F: '{print $1 ":" $2}' || true)
+	for c in "${commits[@]}"; do
+		if git log -1 --format=%B "$c" | grep -q -i -F -e "$entry"; then
+			echo "leak check: message of commit $(git rev-parse --short "$c") matches denylist line $n"
+			hits=$((hits + 1))
+		fi
+	done
+done <"$denylist"
+
+if ((hits > 0)); then
+	echo "leak check: $hits hit(s) against $entries denylist entries; replace them with synthetic values"
+	exit 1
+fi
+echo "leak check: clean ($entries denylist entries, ${#commits[@]} commit message(s))"

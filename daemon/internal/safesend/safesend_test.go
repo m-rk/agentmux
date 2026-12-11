@@ -231,8 +231,8 @@ func TestClassifyWallBroadcast(t *testing.T) {
 		{"box lost, ❯ line holds text", "Broadcast message from root@host\n❯ The system will reboot\n  ⏵⏵ auto mode on\n", StateDraft},
 		{"draft on a second line of the box", strings.Replace(claudeIdle, "❯\n", "❯\n  and the second line\n", 1), StateDraft},
 		{"two boxes, the last one empty", claudeDraft + strings.Repeat("x\n", 3) + claudeIdle, StateReady},
-		{"named session's box, broadcast under it", strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── Uncle Phil ✈️  ─\n❯", 1), StateReady},
-		{"named session's box with a draft", strings.Replace(strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── Uncle Phil ✈️  ─\n❯", 1), "❯\u00a0\n", "❯\u00a0close the epics\n", 1), StateDraft},
+		{"named session's box, broadcast under it", strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── example session  ─\n❯", 1), StateReady},
+		{"named session's box with a draft", strings.Replace(strings.Replace(wallUnderBox, "────────────────────────────────────────\n❯", "──────────────────────────── example session  ─\n❯", 1), "❯\u00a0\n", "❯\u00a0close the epics\n", 1), StateDraft},
 	} {
 		if got := Classify("claude-code", tc.pane); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)

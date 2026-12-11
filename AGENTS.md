@@ -4,6 +4,27 @@ Guidance for a coding agent (e.g. a Claude Code instance) either developing
 this repo or *operating* a live agentmux deployment — managing instances on
 a host where `agentmuxd` is running.
 
+## This repo is public
+
+agentmux is an open-source, public repository. Everything committed here,
+including code, tests, docs, commit messages and pull request text, is
+readable by anyone.
+
+- Keep features generic: they work for any host and any operator, and
+  anything specific to one deployment comes from configuration
+  (flags, env, `hosts.yaml`, files under `~/.config`). Never hard-code
+  one operator's setup.
+- Never write real deployment details: hostnames, usernames, home paths,
+  email addresses, people's names, tailnet names, chat, channel or session
+  names, vault paths, or task IDs from the operator's own tracker.
+- Test fixtures and doc examples use synthetic values instead, such as
+  `example-host`, `alice` and `/home/user`.
+- The private specifics belong in the operator's own config, never in the
+  repo.
+
+`scripts/check` runs a leak check against a private denylist kept outside
+the repo (see "Leak check" under "Developing agentmux itself").
+
 ## Operating the local host
 
 When the user says "this host" / "the local box", they mean the machine the
@@ -219,6 +240,15 @@ names so no local or private details can reach a public artifact.
   to `$(go env GOPATH)/bin`, which needs to be on `PATH`) is enough — an old
   system `protoc` (even a 2017-era 3.5.0) is fine, only the version comment
   in the generated header differs.
+- Leak check: `scripts/check` looks for denylisted strings in every
+  tracked file and in the messages of commits not yet on `origin/main`.
+  The denylist is a private file outside the repo:
+  `$AGENTMUX_PRIVATE_DENYLIST`, or `~/.config/agentmux/private-denylist`
+  when that variable is unset. It holds one literal string per line,
+  matched case-insensitively; blank lines and lines starting with `#` are
+  skipped. When the file is absent, the check prints a notice and passes,
+  so contributors without one are not affected. A hit names the file and
+  line (or commit) and the denylist line number, never the string itself.
 - Build/test from `daemon/`: `go build ./...`, `go test ./...`.
   Before merge also run the cross-platform checks that catch
   OS-specific breaks (e.g. a symbol declared only in a
