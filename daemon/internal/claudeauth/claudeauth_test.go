@@ -123,6 +123,11 @@ func TestExtractLoginURL(t *testing.T) {
 	if ExtractLoginURL("no URL here yet") != "" {
 		t.Fatal("missing URL should return empty string")
 	}
+	// Newer claude CLIs (2.1.351+) print a shortened claude.ai authorize URL.
+	short := "visit:\nhttps://claude.ai/oauth/authorize?state=SHORTSTATE\nPaste code here"
+	if got := ExtractLoginURL(short); got != "https://claude.ai/oauth/authorize?state=SHORTSTATE" {
+		t.Fatalf("shortened claude.ai URL not extracted: %q", got)
+	}
 }
 
 func TestRedactLoginURLs(t *testing.T) {

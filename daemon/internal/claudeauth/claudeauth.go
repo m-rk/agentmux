@@ -116,8 +116,9 @@ func CheckLoggedIn(runUser string) (loggedIn bool, authMethod string, err error)
 // loginURLPattern matches the authorize URL `claude auth login` prints. It
 // stops at whitespace, ESC, and BEL so the OSC-8 hyperlink wrapper claude
 // emits under a PTY (ESC]8;;<url>BEL<label>...) can't leak escape bytes
-// into the extracted URL.
-var loginURLPattern = regexp.MustCompile(`https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]*`)
+// into the extracted URL. Newer claude CLIs print the shortened
+// claude.ai/oauth/authorize form instead of claude.com/cai/oauth/authorize.
+var loginURLPattern = regexp.MustCompile(`https://(?:claude\.com/cai|claude\.ai)/oauth/authorize\?[^\s\x1b\x07]*`)
 
 // ExtractLoginURL returns the first authorize URL in claude's output, or ""
 // when none has been printed yet.
