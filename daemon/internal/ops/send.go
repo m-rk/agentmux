@@ -30,6 +30,11 @@ type SendRequest struct {
 	// Doorbell makes the send a wake-up nudge: if the session is busy, or
 	// already holds an undelivered doorbell, succeed without sending.
 	Doorbell bool
+	// Midturn delivers into a Claude Code session that is mid-turn instead
+	// of refusing it as busy: the session queues the message and the model
+	// gets it at its next tool round. An open prompt or unsent text in the
+	// input box still refuses.
+	Midturn bool
 }
 
 // SendResult is the outcome, on success and on refusal.
@@ -49,6 +54,10 @@ type SendResult struct {
 	// Queued is true when a codex send found the turn healthy and queued
 	// the message for the thread's next turn instead of interrupting it.
 	Queued bool `json:"queued,omitempty"`
+	// Midturn is true when the message went into a session that was
+	// mid-turn (a Midturn send). Confirmed stays false then: no new turn
+	// starts to be seen. Absent on a send that went in between turns.
+	Midturn bool `json:"midturn,omitempty"`
 	// Coalesced is true when a doorbell send succeeded without sending
 	// because the session was busy or already had a doorbell waiting.
 	Coalesced   bool   `json:"coalesced,omitempty"`
@@ -135,6 +144,8 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 			if res.Queued {
 				outcome = "queued"
 			}
+		} else if res.Midturn {
+			outcome = "midturn"
 		}
 		audit.write(outcome, detail)
 		return res
@@ -153,6 +164,9 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	}
 	if req.Correlation != "" && !safesend.ValidToken(req.Correlation) {
 		return finish(Refuse(safesend.ReasonInvalid, "correlation %q: want 1-64 of letters, digits and ._:@/-", req.Correlation))
+	}
+	if req.Midturn && req.Doorbell {
+		return finish(Refuse(safesend.ReasonInvalid, "-midturn and -doorbell cannot be combined"))
 	}
 	text, err := CleanText(req.Text)
 	if err != nil {
@@ -177,6 +191,9 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 		return finish(Refuse(safesend.ReasonFailed, "audit log %s not writable: %v", auditPath, err))
 	}
 
+	if req.Midturn && src.Agent != "claude-code" {
+		return finish(Refuse(safesend.ReasonUnsupported, "-midturn is only supported for claude-code instances, not %s", src.Agent))
+	}
 	if src.Agent == "amp" {
 		if req.Doorbell {
 			err = Refuse(safesend.ReasonUnsupported, "-doorbell is not supported for amp instances: poll `sessions status` for the thread state instead")
@@ -190,7 +207,7 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 			err = sendCodexResume(ctx, src, addr, message, &res)
 		}
 	} else {
-		err = e.sendTmux(ctx, addr.Instance, src.Agent, message, req.Wait, req.Confirm, req.Doorbell, &res)
+		err = e.sendTmux(ctx, addr.Instance, src.Agent, message, req, &res)
 	}
 	return finish(err)
 }
@@ -204,7 +221,7 @@ func checkAuditWritable(path string) error {
 
 // sendTmux delivers to a TUI agent through the local daemon: check the pane,
 // paste as one message, submit, then watch for the turn starting.
-func (e Env) sendTmux(ctx context.Context, instance, agent, message string, wait, confirm time.Duration, doorbell bool, res *SendResult) error {
+func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req SendRequest, res *SendResult) error {
 	c, err := e.dial()
 	if err != nil {
 		return err
@@ -225,18 +242,24 @@ func (e Env) sendTmux(ctx context.Context, instance, agent, message string, wait
 		return Refuse(safesend.ReasonDead, "%s has no live session", instance)
 	}
 
-	deadline := time.Now().Add(wait)
+	deadline := time.Now().Add(req.Wait)
+	midturn := false
 ready:
 	for {
 		pane, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
 			return err
 		}
-		switch safesend.Classify(agent, pane.Content) {
+		state := safesend.Classify(agent, pane.Content)
+		if state == safesend.StateBusy && req.Midturn {
+			state = safesend.ClassifyMidturn(agent, pane.Content)
+			midturn = state == safesend.StateReady
+		}
+		switch state {
 		case safesend.StateReady:
 			break ready
 		case safesend.StateBusy:
-			if doorbell {
+			if req.Doorbell {
 				res.Coalesced = true
 				return nil
 			}
@@ -248,7 +271,7 @@ ready:
 		case safesend.StatePrompt:
 			return Refuse(safesend.ReasonPrompt, "%s is showing a prompt that needs a person", instance)
 		case safesend.StateDraft:
-			if doorbell && safesend.PendingPaste(agent, pane.Content) {
+			if req.Doorbell && safesend.PendingPaste(agent, pane.Content) {
 				res.Coalesced = true
 				return nil
 			}
@@ -267,8 +290,13 @@ ready:
 	}
 	now := time.Now().UTC()
 	res.SubmittedAt = &now
+	if midturn {
+		// The session is busy already, so a busy pane would confirm nothing.
+		res.Midturn = true
+		return nil
+	}
 
-	until := time.Now().Add(confirm)
+	until := time.Now().Add(req.Confirm)
 	for time.Now().Before(until) {
 		time.Sleep(500 * time.Millisecond)
 		pane, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})

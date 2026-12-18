@@ -212,7 +212,7 @@ func (e Env) runOpencode(ctx context.Context, req RunRequest, addr address.Addre
 		}
 	}
 	var send SendResult
-	if err := e.sendTmux(ctx, addr.Instance, "opencode", text, 0, 0, false, &send); err != nil {
+	if err := e.sendTmux(ctx, addr.Instance, "opencode", text, SendRequest{}, &send); err != nil {
 		return RunResult{}, err
 	}
 	deadline := time.Now().Add(10 * time.Second)

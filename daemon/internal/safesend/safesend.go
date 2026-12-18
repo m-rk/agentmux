@@ -103,6 +103,44 @@ func Classify(agent, pane string) State {
 			return StateBusy
 		}
 	}
+	return classifyInput(agent, styled, lines)
+}
+
+// queuedHint is what Claude Code greys into its empty input box while a
+// message sent mid-turn waits for the next tool round.
+const queuedHint = "Press up to edit queued messages"
+
+// ClassifyMidturn says whether a pane Classify calls busy can take a
+// message now, mid-turn: ready, or the prompt or draft in the way. Only
+// Claude Code queues what is typed mid-turn for the model's next tool
+// round, and only a pane whose input box can be seen empty is ready;
+// anything else is busy as before.
+func ClassifyMidturn(agent, pane string) State {
+	if agent != "claude-code" {
+		return StateBusy
+	}
+	styled := strings.Split(strings.TrimRight(pane, "\n"), "\n")
+	lines := make([]string, len(styled))
+	for i, l := range styled {
+		lines[i] = ansiSeq.ReplaceAllString(l, "")
+	}
+	box, ok := claudeInputBox(lines)
+	st := classifyInput(agent, styled, lines)
+	switch {
+	case st == StatePrompt:
+		return StatePrompt
+	case !ok:
+		return StateBusy
+	case strings.TrimSpace(box.text) == queuedHint:
+		return StateReady
+	}
+	return st
+}
+
+// classifyInput is Classify past the busy check: a prompt, a draft, or
+// ready. lines is styled without its escapes.
+func classifyInput(agent string, styled, lines []string) State {
+	footer := strings.ToLower(lastLines(lines, footerLines))
 	bottom := lastLines(lines, promptLines)
 	if agent == "claude-code" && claudeMenu.MatchString(bottom) {
 		return StatePrompt
@@ -350,7 +388,8 @@ type AuditEntry struct {
 	Correlation string    `json:"correlation,omitempty"`
 	Bytes       int       `json:"bytes"`
 	SHA256      string    `json:"sha256"`
-	// Outcome is "delivered" (pasted into a TUI), "resumed" (a send or run
+	// Outcome is "delivered" (pasted into a TUI), "midturn" (pasted into a
+	// Claude Code session while its turn ran), "resumed" (a send or run
 	// continued an amp or codex thread), "started" (a run began a new one),
 	// "queued" (a codex send queued for a busy thread), or the refusal
 	// Reason. Every send and every real run writes one entry, refused or

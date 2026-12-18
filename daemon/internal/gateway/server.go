@@ -372,6 +372,7 @@ func (s *Server) sendOp(w http.ResponseWriter, r *http.Request, a *access, id Id
 		Correlation: req.Correlation,
 		Wait:        clampSeconds(req.WaitSeconds, 0, maxWait),
 		Confirm:     clampSeconds(req.ConfirmSeconds, defaultConfirm, maxConfirm),
+		Midturn:     req.Midturn,
 	})
 	if !res.OK {
 		a.reason = string(res.Reason)

@@ -255,7 +255,7 @@ Each phase is shippable and useful alone.
 
    ```text
    agentmux sessions send -by PRINCIPAL [-via relayed|dispatched|sent] [-from REF]
-                          [-correlation ID] [-wait DUR] [-confirm DUR] [-doorbell] [-json]
+                          [-correlation ID] [-wait DUR] [-confirm DUR] [-doorbell] [-midturn] [-json]
                           <instance>@<host>[#<thread>] (TEXT | -file PATH|-)
    ```
 
@@ -290,6 +290,16 @@ Each phase is shippable and useful alone.
      has `coalesced: true`. A prompt or someone's typed draft still refuses.
      TUI sessions only: `-doorbell` to an amp instance is refused.
      Local sessions only for now.
+   - `-midturn` (gateway field `midturn`) delivers into a Claude Code
+     session that is mid-turn instead of refusing it as busy. Claude Code
+     queues the message and the model gets it at its next tool round, or as
+     a new turn if there is none. The result has `midturn: true` and the
+     audit outcome is `midturn`; `confirmed` stays false, since no turn
+     start is there to be seen. If the session is between turns the send is
+     an ordinary one, with no `midturn` in the result. An open prompt or
+     unsent text still refuses, `-wait` is not used when the message can go
+     in at once, other agents are refused as `unsupported`, and it can't be
+     combined with `-doorbell`.
    - Every attempt appends one line to
      `~/.local/state/agentmux/send-audit.jsonl` (0600): time, principal,
      verb, source, address, thread, correlation, byte count, SHA-256 of the

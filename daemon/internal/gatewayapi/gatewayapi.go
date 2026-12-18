@@ -102,6 +102,9 @@ type SendRequest struct {
 	Correlation    string `json:"correlation,omitempty"`
 	WaitSeconds    int    `json:"wait_seconds,omitempty"`
 	ConfirmSeconds int    `json:"confirm_seconds,omitempty"`
+	// Midturn is ops.SendRequest.Midturn. A gateway that predates it
+	// refuses the request as having an unknown field.
+	Midturn bool `json:"midturn,omitempty"`
 }
 
 type SendResponse = ops.SendResult

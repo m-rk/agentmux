@@ -246,3 +246,35 @@ func TestClassifyWallBroadcast(t *testing.T) {
 		t.Error("paste-like text outside the box is taken for a pending paste")
 	}
 }
+
+// A busy pane with a message already queued, as capture-pane -e shows it:
+// the hint is dim, its colour reset after the dim.
+const claudeQueued = "✳ Swooping… (15s · ↓ 202 tokens)\n" +
+	"────────────────────────────────────────\n" +
+	"\x1b[38;5;248m❯\u00a0\x1b[2m\x1b[39mPress up to edit queued messages\x1b[0m\n" +
+	"────────────────────────────────────────\n" +
+	"  ⏸ manual mode on · 1 shell · esc to interrupt\n"
+
+func TestClassifyMidturn(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, pane string
+		want              State
+	}{
+		{"empty box", "claude-code", claudeBusy, StateReady},
+		{"one message queued already", "claude-code", claudeQueued, StateReady},
+		{"broadcast over the box", "claude-code", wallBusy, StateReady},
+		{"draft", "claude-code", strings.Replace(claudeBusy, "❯\n", "❯ half a message\n", 1), StateDraft},
+		{"draft on a second line", "claude-code", strings.Replace(claudeBusy, "❯\n", "❯\n  second line\n", 1), StateDraft},
+		{"pasted text waiting", "claude-code", strings.Replace(claudeBusy, "❯\n", "❯ [Pasted text #1 +3 lines]\n", 1), StateDraft},
+		{"permission prompt", "claude-code", claudeMenuPrompt + "  esc to interrupt\n", StatePrompt},
+		{"no input box in sight", "claude-code", "✳ Swooping…\n  esc to interrupt\n", StateBusy},
+		{"another agent", "opencode", opencodeBusy, StateBusy},
+	} {
+		if got := ClassifyMidturn(tc.agent, tc.pane); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	if got := Classify("claude-code", claudeQueued); got != StateBusy {
+		t.Errorf("Classify of a queued pane = %s, want busy", got)
+	}
+}

@@ -37,7 +37,7 @@ var claudeDeliver = func(ctx context.Context, e Env, instance, text string, rela
 		wait = claudeRelaunchWait
 	}
 	var res SendResult
-	return e.sendTmux(ctx, instance, "claude-code", text, wait, 5*time.Second, false, &res)
+	return e.sendTmux(ctx, instance, "claude-code", text, SendRequest{Wait: wait, Confirm: 5 * time.Second}, &res)
 }
 
 // runClaude is Run for a claude-code instance. A claude session is a

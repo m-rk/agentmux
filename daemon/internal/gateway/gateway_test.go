@@ -453,7 +453,10 @@ func TestSendPrincipalAndLimits(t *testing.T) {
 	if got.Wait != maxWait || got.Confirm != defaultConfirm {
 		t.Errorf("wait %v confirm %v", got.Wait, got.Confirm)
 	}
-	h.post("send", `{"address":"a@hostA","text":"t","via":"sent","wait_seconds":3,"confirm_seconds":999}`)
+	h.post("send", `{"address":"a@hostA","text":"t","via":"sent","wait_seconds":3,"confirm_seconds":999,"midturn":true}`)
+	if got := h.backend.sent[len(h.backend.sent)-1]; !got.Midturn {
+		t.Fatalf("midturn not passed on: %+v", got)
+	}
 	if got := h.backend.sent[1]; got.Wait != 3*time.Second || got.Confirm != maxConfirm {
 		t.Errorf("wait %v confirm %v", got.Wait, got.Confirm)
 	}

@@ -38,12 +38,13 @@ func runSessionsSend(args []string) {
 	file := fs.String("file", "", "read the message from this file (\"-\" for stdin) instead of the argument")
 	wait := fs.Duration("wait", 0, "TUI sessions only: if the session is busy, wait up to this long for it to finish before refusing (ignored for amp resumes)")
 	doorbell := fs.Bool("doorbell", false, "TUI sessions only (refused for amp): wake-up nudge: if the session is busy or already has an undelivered doorbell, succeed without sending")
+	midturn := fs.Bool("midturn", false, "Claude Code sessions only: if the session is mid-turn, deliver now instead of refusing as busy; the model gets the message at its next tool round. An open prompt or unsent text still refuses")
 	confirm := fs.Duration("confirm", 15*time.Second, "how long to watch for the session starting a turn")
 	socketPath := fs.String("socket", daemoninstall.SocketPath(), "Unix socket of the local agentmuxd")
 	hostsPath := fs.String("hosts", hostsconfig.DefaultPath(), "hosts.yaml with the gateway URL of other hosts")
 	fs.Parse(args)
 	if fs.NArg() < 1 || fs.NArg() > 2 || (fs.NArg() == 2) == (*file != "") {
-		fmt.Fprintln(os.Stderr, "usage: agentmux sessions send -by PRINCIPAL [-via relayed|dispatched|sent] [-from REF] [-correlation ID] [-hosts PATH] [-wait DUR] [-doorbell] [-json] <instance>@<host>[#<thread>] (TEXT | -file PATH|-)")
+		fmt.Fprintln(os.Stderr, "usage: agentmux sessions send -by PRINCIPAL [-via relayed|dispatched|sent] [-from REF] [-correlation ID] [-hosts PATH] [-wait DUR] [-doorbell] [-midturn] [-json] <instance>@<host>[#<thread>] (TEXT | -file PATH|-)")
 		os.Exit(2)
 	}
 	if err := liveguard.Check(); err != nil {
@@ -58,7 +59,7 @@ func runSessionsSend(args []string) {
 
 	req := ops.SendRequest{
 		Address: fs.Arg(0), Via: *via, By: *by, From: *from,
-		Correlation: *correlation, Wait: *wait, Confirm: *confirm, Doorbell: *doorbell,
+		Correlation: *correlation, Wait: *wait, Confirm: *confirm, Doorbell: *doorbell, Midturn: *midturn,
 	}
 	var res ops.SendResult
 	text, err := readSendText(fs.Arg(1), *file)
@@ -99,6 +100,8 @@ func runSessionsSend(args []string) {
 		}
 		if res.Coalesced {
 			state = "coalesced; not sent"
+		} else if res.Midturn {
+			state = "mid-turn; the model gets it at its next tool round"
 		} else if res.Confirmed {
 			state = "confirmed"
 		}
@@ -118,6 +121,7 @@ func remoteSendRequest(req ops.SendRequest) gatewayapi.SendRequest {
 		Address: req.Address, Text: req.Text, Via: req.Via, From: req.From,
 		Correlation: req.Correlation,
 		WaitSeconds: int(req.Wait / time.Second), ConfirmSeconds: int(req.Confirm / time.Second),
+		Midturn: req.Midturn,
 	}
 }
 

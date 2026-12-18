@@ -43,7 +43,7 @@ func (d *draftDaemon) SendText(context.Context, *pb.SendTextRequest) (*pb.SendTe
 }
 
 // startDraftDaemon serves d on a unix socket and returns an Env that dials it.
-func startDraftDaemon(t *testing.T, d *draftDaemon) Env {
+func startDraftDaemon(t *testing.T, d pb.AgentmuxDaemonServer) Env {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "amux-sock-")
 	if err != nil {
