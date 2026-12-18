@@ -56,7 +56,30 @@ type claudeLine struct {
 	Message          struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
+		Model   string          `json:"model"`
+		Usage   *claudeUsage    `json:"usage"`
 	} `json:"message"`
+}
+
+// claudeUsage is the part of message.usage the reader reports. Every line
+// of a split reply repeats the whole reply's usage.
+type claudeUsage struct {
+	Input      *int64 `json:"input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+	CacheRead  *int64 `json:"cache_read_input_tokens"`
+	CacheWrite *int64 `json:"cache_creation_input_tokens"`
+}
+
+// modelUsage is the line's model and token use. A synthetic reply (an error
+// or notice the CLI wrote itself) came from no model and has neither.
+func (l *claudeLine) modelUsage() (string, *Usage) {
+	if l.Message.Model == "<synthetic>" {
+		return "", nil
+	}
+	if l.Message.Usage == nil {
+		return l.Message.Model, nil
+	}
+	return l.Message.Model, Usage(*l.Message.Usage).orNil()
 }
 
 type claudeBlock struct {

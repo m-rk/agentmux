@@ -116,6 +116,24 @@ decoded size. A caller that needs the image reads it from the session's
 JSONL record with that message's id. A user message that is only an image
 shows up with empty `text` and its `images`.
 
+A Claude Code or Codex assistant message carries its `model` and token
+`usage`:
+
+```json
+"model": "example-model",
+"usage": {"input_tokens": 12, "output_tokens": 340, "cache_read_tokens": 41000, "cache_write_tokens": 900}
+```
+
+A field the runtime didn't record is left out, never zero. `input_tokens` is
+uncached input only, for both agents (Codex itself counts cached input in
+it), and `output_tokens` includes reasoning. A reply split over several
+transcript lines is one message with its usage once, so a thread's messages
+can be added up. Codex records tokens per run, not per message: a run's use
+is on its last message, its other messages have none, and a run still going,
+failed or stopped has neither usage nor model (what a failed or stopped run
+used is counted with the next completed one). A Claude reply that was only
+thinking isn't a message, so its tokens don't show.
+
 An assistant message's `tools` lists its tool calls. Each has a `name`, a
 one-line `summary`, and since AMUX-149 an `input`: the call's arguments as a
 JSON object. A session sending a file (Claude Code's `SendUserFile`) shows

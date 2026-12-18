@@ -1,9 +1,10 @@
 package transcript
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,8 +15,9 @@ import (
 
 // codex runs are headless `codex exec --json` processes whose JSONL stream
 // agentmux logs per thread (session.CodexRunLogPath), so this reader works
-// from those logs rather than codex's own rollout files. Only the agent's
-// messages are recovered; tool output is not reproduced.
+// from those logs rather than codex's own rollout files, which it consults
+// only for the model. Only the agent's messages are recovered; tool output
+// is not reproduced.
 
 func init() { register("codex", codexReader{}) }
 
@@ -69,10 +71,95 @@ func (r codexReader) Read(ctx context.Context, src Source, thread, cursor string
 	if limit > MaxLimit {
 		limit = MaxLimit
 	}
-	var msgs []Message
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
+	msgs, err := codexMessages(f, thread)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(msgs) > limit {
+		msgs = msgs[len(msgs)-limit:]
+	}
+	page := Page{Thread: thread}
+	models := codexModels(src.Home, thread, msgs)
+	for _, m := range msgs {
+		if m.total != nil {
+			m.Model = models[m.total.key()]
+		}
+		page.Messages = append(page.Messages, m.Message)
+	}
+	return page, nil
+}
+
+// codexMaxLine caps one log or rollout line; a longer one (a command's
+// output) is skipped.
+const codexMaxLine = 1 << 20
+
+// codexTotal is a thread's cumulative token use, as turn.completed and the
+// rollout's token_count records carry it. Input includes the cached part.
+type codexTotal struct {
+	Input      *int64 `json:"input_tokens"`
+	Cached     *int64 `json:"cached_input_tokens"`
+	CacheWrite *int64 `json:"cache_write_input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+}
+
+// codexTotalKey identifies a point in a thread by its total so far.
+type codexTotalKey struct{ input, output int64 }
+
+func (t codexTotal) key() codexTotalKey {
+	var k codexTotalKey
+	if t.Input != nil {
+		k.input = *t.Input
+	}
+	if t.Output != nil {
+		k.output = *t.Output
+	}
+	return k
+}
+
+// since is what was used between base (nil at the thread's start) and t.
+func (t codexTotal) since(base *codexTotal) *Usage {
+	if base == nil {
+		zero := new(int64)
+		base = &codexTotal{Input: zero, Cached: zero, CacheWrite: zero, Output: zero}
+	}
+	d := func(now, before *int64) *int64 {
+		if now == nil || before == nil {
+			return nil
+		}
+		n := *now - *before
+		if n < 0 {
+			n = *now // a total that went backwards is a new count
+		}
+		return &n
+	}
+	u := Usage{Output: d(t.Output, base.Output), CacheRead: d(t.Cached, base.Cached), CacheWrite: d(t.CacheWrite, base.CacheWrite)}
+	// Without the cached part, how much of the input was uncached is
+	// unknown.
+	if in := d(t.Input, base.Input); in != nil && u.CacheRead != nil {
+		if *u.CacheRead > *in {
+			*u.CacheRead = *in
+		}
+		*in -= *u.CacheRead
+		u.Input = in
+	}
+	return u.orNil()
+}
+
+// codexMessage is a message plus the thread total its run ended on, nil for
+// a run that reported none (still going, failed or stopped).
+type codexMessage struct {
+	Message
+	total *codexTotal
+}
+
+// codexMessages reads the agent's messages from a run log. A run's token
+// use goes on its last message. Codex reports none for a failed or stopped
+// run, so what that used is counted with the next run that completes.
+func codexMessages(r io.Reader, thread string) ([]codexMessage, error) {
+	var msgs []codexMessage
+	var last *codexTotal
+	runStart := 0 // index of the current run's first message
+	err := eachLine(r, codexMaxLine, func(b []byte) bool {
 		var ev struct {
 			Type string `json:"type"`
 			Item *struct {
@@ -80,17 +167,123 @@ func (r codexReader) Read(ctx context.Context, src Source, thread, cursor string
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"item"`
+			Usage *codexTotal `json:"usage"`
 		}
-		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "item.completed" || ev.Item == nil || ev.Item.Type != "agent_message" {
-			continue
+		if json.Unmarshal(b, &ev) != nil {
+			return true
 		}
-		msgs = append(msgs, Message{
-			ID: ev.Item.ID, Thread: thread, Role: RoleAssistant,
-			Text: CleanText(ev.Item.Text), Untrusted: true,
-		})
+		switch ev.Type {
+		case "agentmux.start", "thread.started":
+			runStart = len(msgs)
+		case "item.completed":
+			if ev.Item != nil && ev.Item.Type == "agent_message" {
+				msgs = append(msgs, codexMessage{Message: Message{
+					ID: ev.Item.ID, Thread: thread, Role: RoleAssistant,
+					Text: CleanText(ev.Item.Text), Untrusted: true,
+				}})
+			}
+		case "turn.completed":
+			if ev.Usage == nil {
+				break
+			}
+			if n := len(msgs); n > runStart {
+				msgs[n-1].Usage = ev.Usage.since(last)
+				for i := runStart; i < n; i++ {
+					msgs[i].total = ev.Usage
+				}
+			}
+			last = ev.Usage
+			runStart = len(msgs)
+		}
+		return true
+	})
+	return msgs, err
+}
+
+// codexRolloutWindow is the first window codexModels reads from the end of
+// a rollout file, and codexRolloutMax the largest: a rollout runs to
+// hundreds of megabytes, and the newest page's runs are at its end.
+const (
+	codexRolloutWindow = 1 << 20
+	codexRolloutMax    = 256 << 20
+)
+
+// codexModels finds the model behind each of msgs' run totals. The run log
+// doesn't name it, so it comes from codex's own rollout file for the
+// thread, where a turn_context record names the model and the token_count
+// records after it carry the same totals the run log has. A total that
+// isn't found has no entry.
+func codexModels(home, thread string, msgs []codexMessage) map[codexTotalKey]string {
+	want := map[codexTotalKey]bool{}
+	for _, m := range msgs {
+		if m.total != nil {
+			want[m.total.key()] = true
+		}
 	}
-	if len(msgs) > limit {
-		msgs = msgs[len(msgs)-limit:]
+	if len(want) == 0 {
+		return nil
 	}
-	return Page{Thread: thread, Messages: msgs}, nil
+	// <home>/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl
+	paths, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	if len(paths) == 0 {
+		return nil
+	}
+	f, err := os.Open(paths[len(paths)-1])
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	for window := int64(codexRolloutWindow); ; window *= 4 {
+		start := max(info.Size()-window, 0)
+		found := codexRolloutModels(io.NewSectionReader(f, start, info.Size()-start), start == 0, want)
+		if len(found) == len(want) || start == 0 || window >= codexRolloutMax {
+			return found
+		}
+	}
+}
+
+// codexRolloutModels maps the wanted totals in r to the model in use when
+// each was first recorded. A resumed turn can repeat the last total under
+// its own model, so a total equal to the one before it doesn't count, nor
+// does the first one in r unless r is the whole file. A total before r's
+// first turn_context is left out, as is a line cut short by r's start.
+func codexRolloutModels(r io.Reader, whole bool, want map[codexTotalKey]bool) map[codexTotalKey]string {
+	found := map[codexTotalKey]string{}
+	model := ""
+	var prev codexTotalKey
+	known := whole // prev is the total before this one
+	_ = eachLine(r, codexMaxLine, func(b []byte) bool {
+		if !bytes.Contains(b, []byte(`"turn_context"`)) && !bytes.Contains(b, []byte(`"token_count"`)) {
+			return true
+		}
+		var rec struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type  string `json:"type"`
+				Model string `json:"model"`
+				Info  *struct {
+					Total *codexTotal `json:"total_token_usage"`
+				} `json:"info"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(b, &rec) != nil {
+			return true
+		}
+		switch {
+		case rec.Type == "turn_context":
+			model = rec.Payload.Model
+		case rec.Payload.Type == "token_count" && rec.Payload.Info != nil && rec.Payload.Info.Total != nil:
+			k := rec.Payload.Info.Total.key()
+			if _, seen := found[k]; known && k != prev && model != "" && want[k] && !seen {
+				found[k] = model
+			}
+			prev, known = k, true
+		}
+		return true
+	})
+	return found
 }

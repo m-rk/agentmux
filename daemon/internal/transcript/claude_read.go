@@ -97,6 +97,7 @@ func (p *claudeParse) line(off int64, b []byte) {
 	case "assistant":
 		text, tools := claudeAssistantParts(l.Message.Content, p.toolIDs)
 		images := append(top, nested...)
+		model, usage := l.modelUsage()
 		if text == "" && len(tools) == 0 && len(images) == 0 {
 			return
 		}
@@ -110,12 +111,20 @@ func (p *claudeParse) line(off int64, b []byte) {
 			}
 			m.Tools = append(m.Tools, tools...)
 			m.Images = append(m.Images, images...)
+			// The lines of one reply each carry its whole usage: replace,
+			// never add.
+			if model != "" {
+				m.Model = model
+			}
+			if usage != nil {
+				m.Usage = usage
+			}
 			return
 		}
 		if l.Message.ID != "" {
 			p.byMsgID[l.Message.ID] = len(p.all)
 		}
-		p.add(k, false, Message{ID: firstNonEmpty(l.Message.ID, l.UUID), Thread: p.thread, Role: RoleAssistant, Time: ts, Text: text, Tools: tools, Images: images, Untrusted: true})
+		p.add(k, false, Message{ID: firstNonEmpty(l.Message.ID, l.UUID), Thread: p.thread, Role: RoleAssistant, Time: ts, Text: text, Tools: tools, Images: images, Model: model, Usage: usage, Untrusted: true})
 	case "user":
 		text, results, hasResult := claudeUserParts(l.Message.Content)
 		if hasResult {

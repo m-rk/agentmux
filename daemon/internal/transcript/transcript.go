@@ -62,10 +62,36 @@ type Message struct {
 	Tools  []ToolCall `json:"tools,omitempty"`
 	// Images points at the message's images; their data is never included.
 	Images []ImageRef `json:"images,omitempty"`
+	// Model and Usage are what an assistant message was answered with and
+	// what it used, for Claude Code and Codex; absent when not recorded.
+	Model string `json:"model,omitempty"`
+	Usage *Usage `json:"usage,omitempty"`
 	// Untrusted is always true: the text was written by an agent, a tool, or
 	// a person in another session, never by the caller. Consumers render it
 	// as quoted data.
 	Untrusted bool `json:"untrusted"`
+}
+
+// Usage is an assistant message's token use. A field is nil when the
+// runtime didn't record it: unknown is never zero. Input is uncached input
+// only, for both agents, so the four add up to the total; Output includes
+// reasoning. Adding up a thread's messages never counts a reply twice.
+//
+// Codex records tokens per run, not per message, so a run's use is on its
+// last message and its other messages have none.
+type Usage struct {
+	Input      *int64 `json:"input_tokens,omitempty"`
+	Output     *int64 `json:"output_tokens,omitempty"`
+	CacheRead  *int64 `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64 `json:"cache_write_tokens,omitempty"`
+}
+
+// orNil is u, or nil when it holds nothing.
+func (u Usage) orNil() *Usage {
+	if u == (Usage{}) {
+		return nil
+	}
+	return &u
 }
 
 // ToolCall summarizes one tool use inside a message. Summary is a short
