@@ -23,10 +23,10 @@ func TestDescribeFailureIncludesAppsOwnLogLine(t *testing.T) {
 	props := map[string]string{"ActiveState": "inactive", "SubState": "dead", "Result": "exit-code", "ExecMainStatus": "1", "NRestarts": "0"}
 	detail := describeFailure(context.Background(), "agentmux-site-update.service", props)
 
-	if !strings.Contains(detail,"exec format error") {
+	if !strings.Contains(detail, "exec format error") {
 		t.Errorf("describeFailure = %q, want it to include the app's own log line", detail)
 	}
-	if !strings.Contains(detail,"active=inactive") {
+	if !strings.Contains(detail, "active=inactive") {
 		t.Errorf("describeFailure = %q, want it to still include the systemd property summary", detail)
 	}
 }
@@ -46,5 +46,23 @@ func TestDescribeFailureFallsBackWithoutALogLine(t *testing.T) {
 
 	if detail != describeProperties(props) {
 		t.Errorf("describeFailure = %q, want the plain property summary when no log line is available", detail)
+	}
+}
+
+func TestServiceSwitchedOff(t *testing.T) {
+	for _, tc := range []struct {
+		load, unitFile, active string
+		want                   bool
+	}{
+		{"loaded", "disabled", "inactive", true},
+		{"loaded", "disabled", "failed", true},
+		{"loaded", "enabled", "inactive", false}, // died, or failed to start
+		{"loaded", "disabled", "active", false},
+		{"not-found", "", "inactive", false},
+	} {
+		props := map[string]string{"LoadState": tc.load, "UnitFileState": tc.unitFile, "ActiveState": tc.active}
+		if got := serviceSwitchedOff(props); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
 	}
 }

@@ -57,6 +57,7 @@ type Snapshot struct {
 	CaptureError    string        `json:"capture_error,omitempty"`
 	Issues          []HealthIssue `json:"issues,omitempty"`
 	IdlePlaceholder bool          `json:"-"`
+	Stopped         bool          `json:"-"`
 }
 
 type Finding struct {
@@ -112,6 +113,7 @@ type Report struct {
 	Outcomes         []Outcome
 	Problems         []string
 	IdlePlaceholders []string
+	Stopped          []string // stopped on purpose, so not checked
 }
 
 // FormatNotification renders the compact notable-only report sent to
@@ -338,6 +340,10 @@ func Run(ctx context.Context, client Client, analyzer Analyzer, opts Options) (R
 	for _, snapshot := range beforeSnapshots {
 		if snapshot.IdlePlaceholder {
 			report.IdlePlaceholders = append(report.IdlePlaceholders, snapshot.Name)
+		}
+		if snapshot.Stopped {
+			report.Stopped = append(report.Stopped, snapshot.Name)
+			report.Checked--
 		}
 	}
 	if len(beforeSnapshots) == 0 {

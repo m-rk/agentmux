@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -12,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/ampexec"
-	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/threadwatch"
 )
@@ -58,7 +59,9 @@ func runThreadwatchReview(args []string) {
 		cfgPath = threadwatch.DefaultConfigPath(home)
 	}
 	cfg, err := threadwatch.LoadConfig(cfgPath)
-	if err != nil {
+	if errors.Is(err, alerts.ErrSettings) {
+		log.Printf("threadwatch review: ignoring the alert switches until this is fixed: %v", err)
+	} else if err != nil {
 		log.Fatalf("threadwatch review: %v", err)
 	}
 
@@ -99,6 +102,9 @@ func runThreadwatchReview(args []string) {
 		digest = prependWarning(digest, "⚠️ review model failed; falling back to stats-only insights")
 	}
 	report := threadwatch.FormatReport(host, input, result)
+	if modelFailed {
+		report = "⚠️ The review model failed, so this is counts only and wasn't sent to Discord.\n\n" + report
+	}
 
 	fmt.Println(digest)
 
@@ -125,18 +131,19 @@ func runThreadwatchReview(args []string) {
 	if outbound == "" {
 		return
 	}
-
-	discordPath := discordnotify.PathForHome(home)
-	discordCfg, err := discordnotify.Load(discordPath)
-	if err != nil {
-		log.Fatalf("threadwatch review: loading Discord config: %v", err)
-	}
-	if discordCfg.WebhookURL == "" {
-		fmt.Fprintf(os.Stderr, "threadwatch review: notable result, but Discord is not configured for this user (%s)\n", discordPath)
+	// Without the model it is only counts, which aren't worth a message. The
+	// report file still has them.
+	if modelFailed {
+		log.Printf("threadwatch review: the model failed, so the digest wasn't sent; see %s", reportPath)
 		return
 	}
-	if err := discordnotify.Send(discordCfg.WebhookURL, outbound); err != nil {
+
+	outcome, err := alertSender(identity, "threadwatch review").Send(alerts.NightlyReview, "", outbound)
+	if err != nil {
 		log.Fatalf("threadwatch review: sending Discord digest: %v", err)
+	}
+	if outcome == alerts.NoWebhook {
+		fmt.Fprintln(os.Stderr, "threadwatch review: notable result, but Discord is not configured for this user")
 	}
 }
 

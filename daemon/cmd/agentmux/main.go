@@ -180,6 +180,7 @@ Usage:
   agentmux auth login [-instance NAME] [-run-user USER] [-method claudeai|console] [-force]
                                re-authenticate headlessly: prints a login URL to open on
                                another computer, then pastes the code back
+  agentmux notify list [-json]     list every kind of Discord alert: on or off, and when it last sent
   agentmux notify discord setup    configure the Discord webhook agentmux notifies on (e.g. expiring auth)
   agentmux notify discord setup -y -webhook-url URL   same, non-interactively
   agentmux notify discord test     resend a test message using the saved webhook

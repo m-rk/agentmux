@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 )
 
 const Package = "@getpaseo/cli"
@@ -34,7 +36,7 @@ const (
 type Deps struct {
 	Run     func(ctx context.Context, name string, args ...string) (string, error)
 	Restart func(ctx context.Context) error
-	Notify  func(message string) // best effort; nil means log only
+	Notify  func(kind, message string) // an alerts kind; best effort, nil means log only
 	Logf    func(format string, args ...any)
 	Sleep   func(time.Duration)
 
@@ -93,18 +95,18 @@ func Update(ctx context.Context, d Deps, checkOnly bool) (Result, error) {
 		if rbReason := d.apply(ctx, current); rbReason != "" {
 			res.Outcome = RollbackFailed
 			res.Detail = reason + "; rollback also failed: " + rbReason
-			d.notify(fmt.Sprintf("🚨 Paseo update %s → %s failed (%s) and the rollback to %s FAILED (%s). Paseo needs manual attention on this host.",
+			d.notify(alerts.PaseoFailed, fmt.Sprintf("🚨 Paseo update %s → %s failed (%s) and the rollback to %s FAILED (%s). Paseo needs manual attention on this host.",
 				current, latest, reason, current, rbReason))
 			return res, nil
 		}
 		res.Outcome = RolledBack
-		d.notify(fmt.Sprintf("⚠️ Paseo update %s → %s failed (%s). Rolled back to %s and the daemon is healthy again.",
+		d.notify(alerts.PaseoFailed, fmt.Sprintf("⚠️ Paseo update %s → %s failed (%s). Rolled back to %s and the daemon is healthy again.",
 			current, latest, reason, current))
 		return res, nil
 	}
 
 	res.Outcome = Updated
-	d.notify(fmt.Sprintf("✅ Paseo daemon updated %s → %s and is healthy.", current, latest))
+	d.notify(alerts.PaseoUpdated, fmt.Sprintf("✅ Paseo daemon updated %s → %s and is healthy.", current, latest))
 	return res, nil
 }
 
@@ -204,10 +206,10 @@ func (d Deps) cliVersion(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-func (d Deps) notify(message string) {
+func (d Deps) notify(kind, message string) {
 	d.Logf("%s", message)
 	if d.Notify != nil {
-		d.Notify(message)
+		d.Notify(kind, message)
 	}
 }
 

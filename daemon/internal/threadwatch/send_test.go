@@ -2,12 +2,15 @@ package threadwatch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 )
 
 func loadSendConfig(t *testing.T, src string) (Config, error) {
@@ -19,91 +22,60 @@ func loadSendConfig(t *testing.T, src string) (Config, error) {
 	return LoadConfig(path)
 }
 
-func TestSends_DefaultIsEverything(t *testing.T) {
-	for _, src := range []string{"", "alerts:\n  cooldown: 30m\n", "alerts:\n  send:\n"} {
-		cfg, err := loadSendConfig(t, src)
-		if err != nil {
-			t.Fatalf("%q: %v", src, err)
-		}
-		for _, kind := range sendNames() {
-			if !cfg.Sends("any", kind) {
-				t.Errorf("%q: %s is off, want on", src, kind)
-			}
-		}
-		if lines := cfg.SendSummary(); len(lines) != 0 {
-			t.Errorf("%q: SendSummary = %q, want none", src, lines)
-		}
+func TestLoadConfig_SendMistakeKeepsTheRest(t *testing.T) {
+	cfg, err := loadSendConfig(t, "review:\n  agent: amp\nalerts:\n  send: {stalled: false, doctor: false}\n")
+	if !errors.Is(err, alerts.ErrSettings) {
+		t.Fatalf("err = %v, want ErrSettings", err)
+	}
+	if cfg.Review.Agent != "amp" || !cfg.Send.Sends("", alerts.Doctor) {
+		t.Errorf("got %+v, want the rest of the file and default switches", cfg)
+	}
+	if _, err := loadSendConfig(t, "jev:\n  mode: nope\n"); err == nil || errors.Is(err, alerts.ErrSettings) {
+		t.Errorf("err = %v, want one that isn't ErrSettings", err)
 	}
 }
 
-func TestSends_InstanceOverHost(t *testing.T) {
-	cfg, err := loadSendConfig(t, `
-alerts:
-  send:
-    stalled_turn: false
-    resolved: false
-    error_loop: true
-instances:
-  loud:
-    alerts:
-      send: {stalled_turn: true, resolved: true}
-  quiet:
-    alerts:
-      send: {auth_failed: false, stalled_turn: false}
-  plain:
-    jev: false
-`)
+// Thread watch's summary doesn't mention other senders' kinds.
+func TestSendSummary_OwnKindsOnly(t *testing.T) {
+	cfg, err := loadSendConfig(t, "alerts:\n  send: {stalled_turn: false, doctor: false}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		instance, kind string
-		want           bool
-	}{
-		{"other", CodeStalledTurn, false},
-		{"other", ResolvedKind, false},
-		{"other", CodeAuthFailed, true},
-		{"plain", CodeStalledTurn, false},
-		{"loud", CodeStalledTurn, true},
-		{"loud", ResolvedKind, true},
-		{"quiet", CodeAuthFailed, false},
-		{"quiet", CodeErrorLoop, true},
-	} {
-		if got := cfg.Sends(tc.instance, tc.kind); got != tc.want {
-			t.Errorf("Sends(%s, %s) = %v, want %v", tc.instance, tc.kind, got, tc.want)
-		}
-	}
-	want := []string{
-		"alerts off: stalled_turn, resolved",
-		"alerts for loud: stalled_turn on, resolved on",
-		"alerts for quiet: auth_failed off",
-	}
-	if got := cfg.SendSummary(); !reflect.DeepEqual(got, want) {
-		t.Errorf("SendSummary = %q, want %q", got, want)
+	if got := cfg.SendSummary(); !reflect.DeepEqual(got, []string{"alerts off: stalled_turn"}) {
+		t.Errorf("SendSummary = %q", got)
 	}
 }
 
-func TestLoadConfig_BadSend(t *testing.T) {
-	for name, tc := range map[string]struct{ src, want string }{
-		"unknown host kind":     {"alerts:\n  send:\n    stalled: false\n", `unknown kind "stalled" in alerts.send`},
-		"unknown instance kind": {"instances:\n  a:\n    alerts:\n      send: {nope: true}\n", `unknown kind "nope" in instances.a.alerts.send`},
-		"insight code":          {"alerts:\n  send:\n    slow_turn: true\n", `unknown kind "slow_turn"`},
-		"no value":              {"alerts:\n  send:\n    stalled_turn:\n", "alerts.send.stalled_turn has no value"},
-		"not a bool":            {"alerts:\n  send:\n    stalled_turn: maybe\n", "parsing"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := loadSendConfig(t, tc.src)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
-			}
-			if strings.Contains(tc.want, "unknown") {
-				for _, kind := range sendNames() {
-					if !strings.Contains(err.Error(), kind) {
-						t.Errorf("error doesn't name %s: %v", kind, err)
-					}
-				}
-			}
-		})
+func TestHandle_LoginReportedOnce(t *testing.T) {
+	clock := &fakeClock{t: time.Now()}
+	sender := &fakeSender{}
+	cfg := testConfig()
+	cfg.Jev.Mode = "off"
+	a := NewAlerter(cfg, "myhost", sender.send, clock.now)
+	a.Log = alerts.LogFor(t.TempDir())
+
+	if _, err := a.Log.ClaimLogin("myinst", alerts.LoginExpired); err != nil {
+		t.Fatal(err)
+	}
+	if d := a.Handle(baseSignal(CodeAuthFailed)); d.Page {
+		t.Fatalf("got %+v, want nothing: the expiry check already said so", d)
+	}
+
+	// A send that fails isn't a report.
+	other := baseSignal(CodeAuthFailed)
+	other.Instance = "other"
+	sender.failNext = true
+	a.Handle(other)
+	if news, _ := a.Log.ClaimLogin("other", alerts.LoginExpired); !news {
+		t.Error("a failed send still counted as reporting the login")
+	}
+	_ = a.Log.ReleaseLogin("other", alerts.LoginExpired)
+
+	if d := a.Handle(other); !d.Page {
+		t.Fatalf("got %+v, want sent", d)
+	}
+	if last, _ := a.Log.LastSent(); last[alerts.AuthFailed].IsZero() {
+		t.Error("the send wasn't recorded")
 	}
 }
 
@@ -112,7 +84,7 @@ func TestHandle_KindOff_UsesNoBudget(t *testing.T) {
 	sender := &fakeSender{}
 	cfg := testConfig() // at most 2 an hour
 	cfg.Jev.Mode = "off"
-	cfg.Alerts.Send = AlertSend{CodeStalledTurn: false}
+	cfg.Send.Host = alerts.Switches{CodeStalledTurn: false}
 	a := NewAlerter(cfg, "myhost", sender.send, clock.now)
 
 	for _, thread := range []string{"one", "two", "three", "four"} {
@@ -144,7 +116,7 @@ func TestHandle_ResolvedOff(t *testing.T) {
 	sender := &fakeSender{}
 	cfg := testConfig()
 	cfg.Jev.Mode = "off"
-	cfg.Alerts.Send = AlertSend{ResolvedKind: false}
+	cfg.Send.Host = alerts.Switches{alerts.Resolved: false}
 	a := NewAlerter(cfg, "myhost", sender.send, clock.now)
 
 	sig := baseSignal(CodeStalledTurn)
@@ -168,7 +140,7 @@ func TestHandle_ResolvedOff(t *testing.T) {
 // kind is off: what's recorded doesn't depend on the switch.
 func TestHandle_AwaitingUserOff_KeepsRuleVerdict(t *testing.T) {
 	cfg := testConfig()
-	cfg.Alerts.Send = AlertSend{CodeAwaitingUser: false}
+	cfg.Send.Host = alerts.Switches{CodeAwaitingUser: false}
 	a := NewAlerter(cfg, "myhost", (&fakeSender{}).send, nil)
 
 	if d := a.Handle(awaitingSignalWithEvidence("All done.")); d.Off || !strings.HasPrefix(d.Reason, "rule:") {
@@ -182,7 +154,7 @@ func TestHandle_AwaitingUserOff_KeepsRuleVerdict(t *testing.T) {
 func TestRunnerCycle_KindOff_StillRecorded(t *testing.T) {
 	runner, _, projDir, sender := newTestRunner(t, "/repo/app", &fakeJudge{judgment: Judgment{Urgency: 5, UrgencyConf: 0.9}})
 	cfg := runner.Config
-	cfg.Alerts.Send = AlertSend{CodeErrorLoop: false}
+	cfg.Send.Host = alerts.Switches{CodeErrorLoop: false}
 	runner.Alerter = NewAlerter(cfg, "myhost", sender.send, nil)
 
 	transcript := filepath.Join(projDir, "session.jsonl")

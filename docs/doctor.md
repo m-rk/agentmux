@@ -77,15 +77,21 @@ On Linux, root-run doctor drops privileges for the amp subprocess exactly
 like it does for claude: via `runas`, as the same session owner
 `doctorIdentity` resolves for the claude path (or `-run-user`).
 
-No Discord message is sent for an uneventful pass. Repairs, meaningful
-observations, escalation failures, and inspection failures go to the webhook
-configured for the same OS user with `agentmux notify discord setup`. Each
-message includes the before/after state, including successful auto-recovery.
-An unchanged unresolved incident is debounced; recovery or a changed/new
-incident produces a fresh message. If the same repair leaves exactly the same
-problem behind twice, later attempts are suppressed until the session state
-changes, and that suppression is reported once rather than causing silent
-daily restart churn.
+A Discord message is sent only when something is broken that wasn't after the
+previous run, or when a repair didn't work. That includes the doctor's own
+failures, such as a failed escalation. It goes to the webhook configured for
+the same OS user with `agentmux notify discord setup`, gives the whole state
+rather than only what's new, and is tried again on the next run if it couldn't
+be sent. A repair that worked, a problem that cleared and one that is unchanged
+are printed in the run's log but not sent. If the same repair leaves exactly
+the same problem behind twice, later attempts are suppressed until the session
+state changes, and that suppression is reported once. The kind is `doctor`; see
+[Discord alerts](alerts.md) to switch it off.
+
+A session that was stopped on purpose is left out: it isn't reported, sent to
+the model or started again. Stopping a session through agentmux disables its
+service on Linux and unloads both its LaunchAgents on macOS, and that is what
+the doctor goes by. The run's log lists them.
 
 ## Without a Claude login
 

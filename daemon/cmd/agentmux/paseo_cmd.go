@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/daemoninstall"
-	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 	"github.com/m-rk/agentmux/daemon/internal/paseoupdate"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
@@ -64,7 +64,7 @@ func runPaseoUpdate(args []string) {
 		Logf:    func(f string, a ...any) { log.Printf("paseo update: "+f, a...) },
 	}
 	if !*noNotify && !*check {
-		deps.Notify = paseoDiscordNotifier(identity.HomeDir)
+		deps.Notify = paseoDiscordNotifier(alertSender(identity, "paseo update"))
 	}
 
 	// A supervisor still on the removed --foreground flag, or crash looping,
@@ -133,15 +133,14 @@ func restartPaseo(ctx context.Context, run func(context.Context, string, ...stri
 
 // paseoDiscordNotifier sends to the run user's Discord webhook, or just logs
 // when none is configured; a missing webhook must never fail the update.
-func paseoDiscordNotifier(home string) func(string) {
-	return func(message string) {
-		cfg, err := discordnotify.Load(discordnotify.PathForHome(home))
-		if err != nil || cfg == nil || cfg.WebhookURL == "" {
-			log.Printf("paseo update: Discord not configured for this user; skipping notification")
-			return
-		}
-		if err := discordnotify.Send(cfg.WebhookURL, message); err != nil {
+func paseoDiscordNotifier(sender alerts.Sender) func(kind, message string) {
+	return func(kind, message string) {
+		outcome, err := sender.Send(kind, "", message)
+		switch {
+		case err != nil:
 			log.Printf("paseo update: sending Discord message: %v", err)
+		case outcome == alerts.NoWebhook:
+			log.Printf("paseo update: Discord not configured for this user; skipping notification")
 		}
 	}
 }

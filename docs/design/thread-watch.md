@@ -137,7 +137,7 @@ Alerts reuse `discordnotify` and the webhook from
   That is checked after the Jev and waiting-on-you gates, so the record is the
   same either way, and before dedup and the hourly limit, so it uses up
   neither. The names are one flat list, with `resolved` beside the codes, so
-  agentmux's other Discord senders can join it later.
+  agentmux's other Discord senders use the same one (`internal/alerts`).
 - Quiet hours are **not implemented**: every alert that's on pages immediately
   regardless of time of day (see "Open questions").
 

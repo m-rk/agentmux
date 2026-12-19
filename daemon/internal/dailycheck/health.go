@@ -48,6 +48,13 @@ func collectHealth(ctx context.Context, client Client, opts Options) ([]Snapshot
 			Status:       statusName(instance.Status),
 			LastActivity: instance.LastActivityUnix,
 		}
+		// Stopping a session switches it off until it's started again, so
+		// there is nothing to report, and nothing to repair.
+		if instance.Status == pb.Status_STATUS_DEAD && stoppedOnPurpose(ctx, instance) {
+			snapshot.Stopped = true
+			snapshots = append(snapshots, snapshot)
+			continue
+		}
 		if instance.Status != pb.Status_STATUS_DEAD {
 			pane, paneErr := client.ViewPane(ctx, &pb.ViewPaneRequest{
 				Instance:        instance.Name,

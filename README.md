@@ -151,8 +151,9 @@ Every backend here aims for:
   `sessions run` starts or continues a `codex exec` thread in the worktree
   under a sandbox. See [Codex runner](docs/codex-run.md).
 - **Discord** — one outbound channel for everything agentmux needs to tell
-  you: doctor findings and repairs plus Claude token-expiry warnings
-  (`agentmux notify discord setup`), and cross-session collaboration through
+  you: alerts such as new doctor findings and expiring logins, each kind with
+  its own switch (`agentmux notify discord setup`; see
+  [Discord alerts](docs/alerts.md)), and cross-session collaboration through
   one shared forum. See
   [Discord collaboration](docs/discord-collaboration.md).
 

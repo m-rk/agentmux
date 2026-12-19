@@ -11,13 +11,24 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 )
 
-// runNotifyCmd is `agentmux notify discord <setup|test>`: configures (or
+// runNotifyCmd is `agentmux notify list`, which shows every kind of alert (see
+// alerts_cmd.go), and `agentmux notify discord <setup|test>`: configures (or
 // tests) the Discord webhook agentmux uses to reach the user proactively
 // (e.g. when a Claude Code instance's refresh token is about to expire —
 // see ensureClaudeAuthNotified in daemon/internal/session/claudecode.go).
 func runNotifyCmd(args []string) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "list":
+			runNotifyList(args[1:])
+			return
+		case "record-sent":
+			runNotifyRecordSent(args[1:])
+			return
+		}
+	}
 	if len(args) < 2 || args[0] != "discord" {
-		fmt.Fprintln(os.Stderr, "usage: agentmux notify discord <setup|test>")
+		fmt.Fprintln(os.Stderr, "usage: agentmux notify list [-json]\n       agentmux notify discord <setup|test>")
 		os.Exit(1)
 	}
 	switch args[1] {

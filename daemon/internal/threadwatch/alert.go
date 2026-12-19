@@ -2,10 +2,13 @@ package threadwatch
 
 import (
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 )
 
 // Sender delivers one already-formatted message (e.g. to Discord).
@@ -28,6 +31,11 @@ type Decision struct {
 // rate limiting and resolved notices (docs/design/thread-watch.md
 // "Alerting"). It is safe for concurrent use.
 type Alerter struct {
+	// Log, if set, records each alert that was sent, and keeps a failed login
+	// the expiry check has already reported from being reported again. Leave
+	// it nil when send doesn't really send.
+	Log *alerts.Log
+
 	cfg  Config
 	host string
 	send Sender
@@ -130,7 +138,7 @@ func (a *Alerter) Handle(sig Signal) Decision {
 	// After the gates above, so a signal of a kind that's off is recorded
 	// just as it would be if it were on; before dedup and the hourly limit,
 	// so it uses up neither.
-	if !a.cfg.Sends(sig.Instance, sig.Code) {
+	if !a.cfg.Send.Sends(sig.Instance, sig.Code) {
 		return Decision{Off: true, Reason: withShadowNote(shadowNote, "off: "+sig.Code+" alerts are switched off")}
 	}
 
@@ -150,12 +158,25 @@ func (a *Alerter) Handle(sig Signal) Decision {
 		return Decision{Page: false, Reason: withShadowNote(shadowNote, reason), Message: FormatAlert(a.host, sig)}
 	}
 
+	if sig.Code == CodeAuthFailed && a.Log != nil {
+		news, err := a.Log.ClaimLogin(sig.Instance, alerts.LoginFailed)
+		if err != nil {
+			log.Printf("threadwatch: alert log: %v", err)
+		}
+		if !news {
+			return Decision{Page: false, Reason: withShadowNote(shadowNote, "login already reported as expired")}
+		}
+	}
+
 	msg := FormatAlert(a.host, sig)
 	held := a.held
 	if held > 0 {
 		msg = appendHeldNote(msg, held)
 	}
 	if err := a.send(msg); err != nil {
+		if sig.Code == CodeAuthFailed && a.Log != nil {
+			_ = a.Log.ReleaseLogin(sig.Instance, alerts.LoginFailed)
+		}
 		reason := fmt.Sprintf("send error: %v", err)
 		return Decision{Page: false, Reason: withShadowNote(shadowNote, reason), Message: msg}
 	}
@@ -164,6 +185,7 @@ func (a *Alerter) Handle(sig Signal) Decision {
 	a.lastPaged[key] = now
 	a.pageTimes = append(a.pageTimes, now)
 	a.held = 0
+	a.record(sig.Code)
 
 	reason := "paged"
 	if shadowNote != "" {
@@ -215,7 +237,7 @@ func (a *Alerter) handleResolvedLocked(sig Signal) Decision {
 	if !ok || a.now().Sub(last) > a.cfg.Alerts.ResolvedAfter {
 		return Decision{Page: false, Reason: "resolved: no recent page"}
 	}
-	if !a.cfg.Sends(sig.Instance, ResolvedKind) {
+	if !a.cfg.Send.Sends(sig.Instance, alerts.Resolved) {
 		// Only the message is off: the condition still cleared.
 		delete(a.lastPaged, key)
 		return Decision{Page: false, Reason: "resolved: notices are switched off"}
@@ -227,7 +249,17 @@ func (a *Alerter) handleResolvedLocked(sig Signal) Decision {
 	// The condition cleared; a fresh page should be allowed to fire again
 	// without dedup treating this key as "recently paged".
 	delete(a.lastPaged, key)
+	a.record(alerts.Resolved)
 	return Decision{Page: true, Reason: "resolved", Message: msg}
+}
+
+func (a *Alerter) record(kind string) {
+	if a.Log == nil {
+		return
+	}
+	if err := a.Log.Sent(kind); err != nil {
+		log.Printf("threadwatch: alert sent, but not recorded: %v", err)
+	}
 }
 
 func (a *Alerter) pruneOldLocked() {

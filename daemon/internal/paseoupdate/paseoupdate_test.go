@@ -68,7 +68,7 @@ func (h *fakeHost) deps() Deps {
 			h.running = !h.broken[h.installed]
 			return nil
 		},
-		Notify: func(m string) { h.notes = append(h.notes, m) },
+		Notify: func(_, m string) { h.notes = append(h.notes, m) },
 		Sleep: func(time.Duration) {
 			h.sleeps++
 			// A flaky release survives the first poll then dies during Settle.

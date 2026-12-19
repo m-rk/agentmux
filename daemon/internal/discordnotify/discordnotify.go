@@ -8,8 +8,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,6 +243,11 @@ func Send(webhookURL, message string) error {
 	}
 	resp, err := httpClient.Post(webhookURL, "application/json", bytes.NewReader(body))
 	if err != nil {
+		// http's own error quotes the URL, which is a credential.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("posting to Discord webhook: %w", err)
 	}
 	defer resp.Body.Close()

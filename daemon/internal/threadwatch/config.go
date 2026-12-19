@@ -2,9 +2,10 @@ package threadwatch
 
 import (
 	"regexp"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 )
 
 // Config is the shape of ~/.config/agentmux/threadwatch.yaml. Zero values
@@ -15,6 +16,9 @@ type Config struct {
 	Jev        JevConfig               `yaml:"jev"`
 	Review     ReviewConfig            `yaml:"review"`
 	Instances  map[string]InstanceConf `yaml:"instances,omitempty"`
+
+	// Send is every alerts.send in the file, the host's and the instances'.
+	Send alerts.Settings `yaml:"-"`
 }
 
 type Thresholds struct {
@@ -32,27 +36,6 @@ type AlertConfig struct {
 	Cooldown      time.Duration `yaml:"cooldown"`        // default 1h per (instance, thread, code)
 	MaxPerHour    int           `yaml:"max_per_hour"`    // default 6 per host
 	ResolvedAfter time.Duration `yaml:"resolved_window"` // default 1h: send "resolved" only within this
-	Send          AlertSend     `yaml:"send,omitempty"`  // which kinds are sent; default all
-}
-
-// AlertSend switches kinds of message on or off by name: one of AlertKinds,
-// or ResolvedKind. A name that isn't in the map has no setting here. The
-// names are one flat list so that agentmux's other Discord senders can add
-// theirs later without renaming these.
-type AlertSend map[string]bool
-
-// ResolvedKind is the AlertSend name for "resolved" messages of every kind.
-const ResolvedKind = "resolved"
-
-// AlertKinds are the signal codes that can be sent, in display order.
-var AlertKinds = []string{
-	CodeStalledTurn, CodeAwaitingUser, CodeUsageLimit,
-	CodeErrorLoop, CodeAuthFailed, CodeDiedMidTurn,
-}
-
-// sendNames is every name AlertSend accepts.
-func sendNames() []string {
-	return append(append([]string(nil), AlertKinds...), ResolvedKind)
 }
 
 type JevConfig struct {
@@ -112,7 +95,6 @@ type InstanceConf struct {
 	Jev        *bool       `yaml:"jev,omitempty"`    // false: never send excerpts to TypeSafe
 	Review     *bool       `yaml:"review,omitempty"` // false: exclude from nightly Claude review
 	Thresholds *Thresholds `yaml:"thresholds,omitempty"`
-	Send       AlertSend   `yaml:"-"` // alerts.send: overrides the host's, name by name
 }
 
 func DefaultConfig() Config {
@@ -169,55 +151,11 @@ func (c Config) ThresholdsFor(instance string) Thresholds {
 	return t
 }
 
-// Sends reports whether messages of kind (one of AlertKinds, or
-// ResolvedKind) are sent for instance: its own setting if it has one, else
-// the host's, else yes.
-func (c Config) Sends(instance, kind string) bool {
-	if on, ok := c.Instances[instance].Send[kind]; ok {
-		return on
-	}
-	if on, ok := c.Alerts.Send[kind]; ok {
-		return on
-	}
-	return true
-}
-
-// SendSummary describes in plain lines which kinds are off, host-wide and
-// then for each instance whose own setting changes that. It is empty when
-// everything is sent.
+// SendSummary says in plain lines which of thread watch's kinds are off. It
+// is empty when all of them are sent.
 func (c Config) SendSummary() []string {
-	var lines, off []string
-	for _, kind := range sendNames() {
-		if on, ok := c.Alerts.Send[kind]; ok && !on {
-			off = append(off, kind)
-		}
-	}
-	if len(off) > 0 {
-		lines = append(lines, "alerts off: "+strings.Join(off, ", "))
-	}
-
-	names := make([]string, 0, len(c.Instances))
-	for name := range c.Instances {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		var diffs []string
-		for _, kind := range sendNames() {
-			host, set := c.Alerts.Send[kind]
-			if on := c.Sends(name, kind); on != (host || !set) {
-				state := "off"
-				if on {
-					state = "on"
-				}
-				diffs = append(diffs, kind+" "+state)
-			}
-		}
-		if len(diffs) > 0 {
-			lines = append(lines, "alerts for "+name+": "+strings.Join(diffs, ", "))
-		}
-	}
-	return lines
+	return c.Send.Summary(CodeStalledTurn, CodeAwaitingUser, CodeUsageLimit,
+		CodeErrorLoop, CodeAuthFailed, CodeDiedMidTurn, alerts.Resolved)
 }
 
 // JevAllowed reports whether excerpts from instance may be sent to TypeSafe.

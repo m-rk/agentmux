@@ -146,6 +146,7 @@ headless CLI equivalent:
 | — | `agentmux sessions check` — run the registered Codex task's fixed project check on the daemon host and return output/status |
 | — | `agentmux doctor -dry-run` — preview the host-wide health/recovery pass |
 | — | `agentmux threadwatch status` — open thread-watch intervene signals |
+| — | `agentmux notify list` — every kind of Discord alert: on or off, and when it last sent |
 | — | `agentmux threadwatch jev-test` — check a configured TypeSafe key |
 
 **Do not shell out to raw `tmux -L`/`-S ...` commands against agentmux-managed

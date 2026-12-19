@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/daemoninstall"
 	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 	"github.com/m-rk/agentmux/daemon/internal/pb"
@@ -110,7 +111,7 @@ func runThreadwatchServeCmd(args []string) {
 	defer client.Close()
 
 	host, _ := os.Hostname()
-	sender, note := threadwatchSender(home, *dryRun)
+	sender, sends, note := threadwatchSender(home, *dryRun)
 	if note != "" {
 		log.Println(note)
 	}
@@ -127,6 +128,10 @@ func runThreadwatchServeCmd(args []string) {
 		log.Printf("threadwatch: %s", line)
 	}
 
+	alerter := threadwatch.NewAlerter(cfg, host, sender, nil)
+	if sends {
+		alerter.Log = alerts.LogFor(home)
+	}
 	runner := &threadwatch.Runner{
 		Config:       cfg,
 		Store:        store,
@@ -134,7 +139,7 @@ func runThreadwatchServeCmd(args []string) {
 		Lister:       client,
 		PaneViewer:   threadwatchPaneViewer{client},
 		Judge:        judge,
-		Alerter:      threadwatch.NewAlerter(cfg, host, sender, nil),
+		Alerter:      alerter,
 		Host:         host,
 		PollInterval: *interval,
 	}
@@ -162,23 +167,23 @@ func runThreadwatchServeCmd(args []string) {
 // its dedup/rate-limit bookkeeping as if the page went out, which is what
 // makes -dry-run's printed decisions meaningful) with a one-line note the
 // caller logs once, instead of per alert.
-func threadwatchSender(home string, dryRun bool) (threadwatch.Sender, string) {
+func threadwatchSender(home string, dryRun bool) (send threadwatch.Sender, sends bool, note string) {
 	noop := func(string) error { return nil }
 	if dryRun {
-		return noop, "threadwatch: -dry-run: alerts will be printed, not sent"
+		return noop, false, "threadwatch: -dry-run: alerts will be printed, not sent"
 	}
 	path := discordnotify.PathForHome(home)
 	cfg, err := discordnotify.Load(path)
 	if err != nil {
-		return noop, fmt.Sprintf("threadwatch: loading %s: %v; running without sending", path, err)
+		return noop, false, fmt.Sprintf("threadwatch: loading %s: %v; running without sending", path, err)
 	}
 	if cfg.WebhookURL == "" {
-		return noop, fmt.Sprintf("threadwatch: no Discord webhook configured (%s); running without sending", path)
+		return noop, false, fmt.Sprintf("threadwatch: no Discord webhook configured (%s); running without sending", path)
 	}
 	webhook := cfg.WebhookURL
 	return func(message string) error {
 		return discordnotify.Send(webhook, message)
-	}, ""
+	}, true, ""
 }
 
 // threadwatchPaneViewer adapts *tuiclient.Client's ViewPane RPC to
@@ -244,7 +249,7 @@ func runThreadwatchStatusCmd(args []string) {
 	open := openIntervene(signals)
 	rows := make([]openSignal, 0, len(open))
 	for _, s := range open {
-		s.AlertOff = !cfg.Sends(s.Instance, s.Code)
+		s.AlertOff = !cfg.Send.Sends(s.Instance, s.Code)
 		rows = append(rows, s)
 	}
 	sort.Slice(rows, func(i, j int) bool {

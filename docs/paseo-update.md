@@ -29,8 +29,10 @@ agentmux paseo update install                       # macOS: daily LaunchAgent (
    counts instead, since the CLI version was already verified on disk.
 4. On any failure: reinstall the exact previous version, restart, re-verify.
 5. Discord message (the run user's webhook, same as other agentmux alerts) on
-   update, on rollback, and loudly if the rollback also fails. Nothing is sent
-   when already current. A missing webhook is logged, never fatal.
+   rollback, and loudly if the rollback also fails. A successful update is only
+   logged, unless you switch on `paseo_updated` (see
+   [Discord alerts](alerts.md)). Nothing is sent when already current. A
+   missing webhook is logged, never fatal.
 
 A daemon managed by the Paseo desktop app (`desktopManaged: true`) is skipped:
 the app runs a daemon bundled inside `Paseo.app`, not the npm CLI, and updates

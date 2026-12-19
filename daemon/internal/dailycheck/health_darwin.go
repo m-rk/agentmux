@@ -62,6 +62,24 @@ func (platformProber) Probe(ctx context.Context, instance *pb.Instance) []Health
 	return issues
 }
 
+// stoppedOnPurpose reports whether a session that isn't running is meant not
+// to be. Stopping one through agentmux unloads both its LaunchAgents and
+// leaves their plists; a lone unloaded job is a fault.
+var stoppedOnPurpose = func(ctx context.Context, instance *pb.Instance) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	domain := "gui/" + strconv.Itoa(os.Getuid()) + "/"
+	label := "com.agentmux." + instance.Name
+	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", label+".plist")); err != nil {
+		return false
+	}
+	_, mainErr := launchdState(ctx, domain+label)
+	_, updateErr := launchdState(ctx, domain+label+".update")
+	return mainErr != nil && updateErr != nil
+}
+
 // reloadLaunchdJob clears a wedged launchd-level job registration via
 // bootout (ignored if not currently loaded) followed by bootstrap from the
 // job's own plist. It never kicks the job to run immediately.

@@ -9,6 +9,8 @@ package threadwatch
 import (
 	"context"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 )
 
 // Event kinds. Collectors emit these; detectors consume them.
@@ -32,20 +34,20 @@ const (
 	TierInsight   = "insight"
 )
 
-// Signal codes.
+// Signal codes. Those that are alerted on are also kinds in package alerts.
 const (
-	CodeAwaitingUser    = "awaiting_user"
-	CodeErrorLoop       = "error_loop"
-	CodeAuthFailed      = "auth_failed"
-	CodeStalledTurn     = "stalled_turn"
-	CodeDiedMidTurn     = "died_mid_turn"
+	CodeAwaitingUser    = alerts.AwaitingUser
+	CodeErrorLoop       = alerts.ErrorLoop
+	CodeAuthFailed      = alerts.AuthFailed
+	CodeStalledTurn     = alerts.StalledTurn
+	CodeDiedMidTurn     = alerts.DiedMidTurn
 	CodeSlowTurn        = "slow_turn"
 	CodeExpensiveTurn   = "expensive_turn"
 	CodeRecoveredErrors = "recovered_errors"
 	CodeCompactionChurn = "compaction_churn"
 	CodeRetryThrash     = "retry_thrash"
 	CodeLongWait        = "long_wait"
-	CodeUsageLimit      = "usage_limit"
+	CodeUsageLimit      = alerts.UsageLimit
 )
 
 // MaxExcerptBytes caps Event.Excerpt and Signal.Evidence.

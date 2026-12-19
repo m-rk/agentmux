@@ -141,24 +141,57 @@ func instanceIssueFingerprint(issues []HealthIssue) string {
 	return issueFingerprint(issues, nil)
 }
 
-// DecideNotification debounces a problem that remains unchanged across daily
-// runs, while still reporting a new incident, an auto-recovered recurrence,
-// or recovery since the previous run.
+// DecideNotification says whether a run is worth a message: something is
+// broken that wasn't after the previous run, or a repair was tried and didn't
+// work. Problems that are unchanged, repaired or gone aren't. Recovery is set
+// when everything reported before has cleared, for the printed report.
 func DecideNotification(report Report, previous NotificationState) NotificationDecision {
-	current := NotificationStateFor(report)
-	if len(report.BeforeIssues) == 0 && len(report.Problems) == 0 && staleIdlePlaceholderState(previous, report) {
-		return NotificationDecision{}
+	if len(report.BeforeIssues) == 0 && len(report.Problems) == 0 {
+		return NotificationDecision{Recovery: previous.Fingerprint != "" && !staleIdlePlaceholderState(previous, report)}
 	}
-	if len(report.BeforeIssues) > 0 || len(report.Problems) > 0 {
-		if current.Fingerprint != "" && current.Fingerprint == previous.Fingerprint {
-			return NotificationDecision{}
+	return NotificationDecision{Notify: newlyBroken(report, previous) || repairFailed(report, previous)}
+}
+
+func newlyBroken(report Report, previous NotificationState) bool {
+	known := map[string]bool{}
+	for _, issue := range previous.Issues {
+		known[issueFingerprint([]HealthIssue{issue}, nil)] = true
+	}
+	for _, problem := range previous.Problems {
+		known[issueFingerprint(nil, []string{problem})] = true
+	}
+	for _, issue := range report.AfterIssues {
+		if !known[issueFingerprint([]HealthIssue{issue}, nil)] {
+			return true
 		}
-		return NotificationDecision{Notify: true}
 	}
-	if current.Fingerprint == "" && previous.Fingerprint != "" {
-		return NotificationDecision{Notify: true, Recovery: true}
+	for _, problem := range report.Problems {
+		if !known[issueFingerprint(nil, []string{problem})] {
+			return true
+		}
 	}
-	return NotificationDecision{}
+	return false
+}
+
+// repairFailed reports a repair that left the session exactly as it was, the
+// first time that repair does so.
+func repairFailed(report Report, previous NotificationState) bool {
+	before := issuesByInstance(report.BeforeIssues)
+	after := issuesByInstance(report.AfterIssues)
+	for _, outcome := range report.Outcomes {
+		if !outcome.Attempted {
+			continue
+		}
+		fingerprint := instanceIssueFingerprint(after[outcome.Instance])
+		if fingerprint == "" || fingerprint != instanceIssueFingerprint(before[outcome.Instance]) {
+			continue
+		}
+		prior := previous.RepairAttempts[outcome.Instance]
+		if prior.Fingerprint != fingerprint || prior.Action != outcome.Action {
+			return true
+		}
+	}
+	return false
 }
 
 func staleIdlePlaceholderState(previous NotificationState, report Report) bool {

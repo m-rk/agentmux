@@ -226,16 +226,15 @@ alerts:
 - An instance can set its own `alerts.send`, which wins over the host's for
   the kinds it names, on or off. The other `alerts` settings are host-wide.
 - An unknown kind stops thread watch from starting, with an error that lists
-  the valid ones. `agentmux doctor` and the nightly review read the same file
-  and stop on it too.
+  the valid ones.
 
 Restart thread watch after a change: `sudo systemctl restart
 agentmux-threadwatch`. Its log and `threadwatch status` both say which kinds
 are off. `status` reads the file as it is now, so it can be ahead of a service
 that hasn't been restarted.
 
-This covers thread watch's own alerts only, not the nightly digest or
-agentmux's other Discord messages.
+The same list switches agentmux's other Discord messages, such as the doctor's
+and the nightly digest. See [Discord alerts](alerts.md) for every kind.
 
 ## Running it
 
@@ -299,9 +298,9 @@ agentmux threadwatch review [-since 24h] [-run-user USER] [-config PATH]
   Discord post).
 - `-no-model` — skip the bounded model escalation entirely and build the
   digest straight from stats and cluster titles. This is also the automatic
-  fallback whenever the review call fails, in which case the digest
-  is prefixed with a `⚠️ review model failed` line so a broken model step
-  is visible rather than silently degrading to less information.
+  fallback whenever the review call fails, but then the digest isn't sent
+  to Discord: it is only counts. The log and the report file say the model
+  failed. With `-no-model` itself the digest is still sent.
 - `-timeout` — overall run timeout (default 10m).
 - `-weekly-quiet` — on Sundays, if nothing is notable, send a one-line
   "all quiet" summary with the same headline stats instead of sending
@@ -324,7 +323,9 @@ Each run, unless `-dry-run`:
    (mode 0600).
 5. Posts a digest (≤ 1,900 characters) to the run user's configured Discord
    webhook, but only when the review is notable (at least one insight), or
-   on a Sunday with `-weekly-quiet` and nothing notable.
+   on a Sunday with `-weekly-quiet` and nothing notable. Never when the model
+   was tried and failed, or with `nightly_review` switched off (see
+   [Discord alerts](alerts.md)).
 
 ### Review backend: claude vs. amp
 
@@ -417,8 +418,8 @@ next boot).
   collectors/detectors before they ever reach the store (see the design
   doc's `Event`/`Signal` contract), and are capped again to a smaller size
   when assembled into a cluster.
-- A failed model call (Claude or amp) never suppresses the review: it falls
-  back to a stats-and-titles-only digest instead of sending nothing.
+- A failed model call (Claude or amp) never stops the review: it falls back
+  to stats and titles only, which go to the report file but not to Discord.
 - With `-agent amp` and the default `local` executor, tool access is
   disabled for the escalation the same way the `claude` backend's `--tools
   ""` disables it — see "Review backend: claude vs. amp" above for exactly

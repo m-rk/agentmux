@@ -16,15 +16,32 @@ func TestNotificationDecisionDebouncesPersistentIssue(t *testing.T) {
 	}
 }
 
-func TestNotificationDecisionReportsAutoRecoveryAndLaterRecovery(t *testing.T) {
-	issue := HealthIssue{Instance: "one", Code: "session-dead", Summary: "session is not running"}
-	autoRecovered := Report{BeforeIssues: []HealthIssue{issue}}
-	if decision := DecideNotification(autoRecovered, NotificationState{}); !decision.Notify || decision.Recovery {
-		t.Fatalf("auto-recovery decision = %+v", decision)
-	}
-	persistent := NotificationStateFor(Report{AfterIssues: []HealthIssue{issue}})
-	if decision := DecideNotification(Report{}, persistent); !decision.Notify || !decision.Recovery {
-		t.Fatalf("later recovery decision = %+v", decision)
+func TestNotificationDecision(t *testing.T) {
+	issue := func(instance, code string) HealthIssue { return HealthIssue{Instance: instance, Code: code} }
+	old, fresh := issue("one", "refresh-failed"), issue("two", "session-dead")
+	restarted := []Outcome{{Instance: "one", Action: ActionRestart, Attempted: true}}
+	known := NotificationStateFor(Report{AfterIssues: []HealthIssue{old}, Problems: []string{"gateway down"}})
+	triedOnce := known
+	triedOnce.RepairAttempts = map[string]RepairAttempt{"one": {Fingerprint: "one:refresh-failed", Action: ActionRestart, ConsecutiveIneffective: 1}}
+
+	for name, tc := range map[string]struct {
+		report   Report
+		previous NotificationState
+		want     NotificationDecision
+	}{
+		"new issue":              {Report{BeforeIssues: []HealthIssue{fresh}, AfterIssues: []HealthIssue{fresh}}, NotificationState{}, NotificationDecision{Notify: true}},
+		"new beside an old one":  {Report{BeforeIssues: []HealthIssue{old, fresh}, AfterIssues: []HealthIssue{old, fresh}}, known, NotificationDecision{Notify: true}},
+		"another code":           {Report{BeforeIssues: []HealthIssue{issue("one", "pane-empty")}, AfterIssues: []HealthIssue{issue("one", "pane-empty")}}, known, NotificationDecision{Notify: true}},
+		"new problem":            {Report{Problems: []string{"paseo down"}}, known, NotificationDecision{Notify: true}},
+		"old problem, one fewer": {Report{Problems: []string{"gateway down"}}, known, NotificationDecision{}},
+		"found and repaired":     {Report{BeforeIssues: []HealthIssue{fresh}}, NotificationState{}, NotificationDecision{}},
+		"all cleared":            {Report{}, known, NotificationDecision{Recovery: true}},
+		"repair failed":          {Report{BeforeIssues: []HealthIssue{old}, AfterIssues: []HealthIssue{old}, Outcomes: restarted}, known, NotificationDecision{Notify: true}},
+		"repair failed again":    {Report{BeforeIssues: []HealthIssue{old}, AfterIssues: []HealthIssue{old}, Outcomes: restarted}, triedOnce, NotificationDecision{}},
+	} {
+		if got := DecideNotification(tc.report, tc.previous); got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
 	}
 }
 
@@ -115,7 +132,7 @@ func TestNotificationDecisionQuietlyClearsIdlePlaceholderFindings(t *testing.T) 
 		{Instance: "codex-two", Code: "refresh-missing", Summary: "daily refresh unit is not loaded"},
 	}}
 	report := Report{Checked: 2, IdlePlaceholders: []string{"codex-one", "codex-two"}}
-	if decision := DecideNotification(report, previous); decision.Notify {
+	if decision := DecideNotification(report, previous); decision.Notify || decision.Recovery {
 		t.Fatalf("idle placeholder rule change should be quiet: %+v", decision)
 	}
 }

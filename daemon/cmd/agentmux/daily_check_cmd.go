@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,10 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/ampexec"
 	"github.com/m-rk/agentmux/daemon/internal/daemoninstall"
 	"github.com/m-rk/agentmux/daemon/internal/dailycheck"
-	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 	"github.com/m-rk/agentmux/daemon/internal/discovery"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/threadwatch"
@@ -117,11 +118,16 @@ func runDoctorCmd(args []string) {
 
 	host, _ := os.Hostname()
 	decision := dailycheck.DecideNotification(report, previousState)
+	// What's broken, fixed or recovered is always printed. Discord only hears
+	// about something newly broken or a repair that didn't work.
 	message := dailycheck.FormatNotification(host, report, runErr)
 	if decision.Recovery {
 		message = dailycheck.FormatRecoveryNotification(host, previousState)
 	}
 	fmt.Println(message)
+	if len(report.Stopped) > 0 {
+		fmt.Printf("Stopped on purpose, not checked (%d): %s\n", len(report.Stopped), strings.Join(report.Stopped, ", "))
+	}
 	// Dry-run is genuinely side-effect free: proposed lifecycle repairs and
 	// the Discord post are both suppressed, while the same report is printed.
 	if !*dryRun {
@@ -134,7 +140,7 @@ func runDoctorCmd(args []string) {
 		}
 		var notifyErr error
 		if outbound != "" {
-			notifyErr = sendDoctorNotification(identity.HomeDir, statePath, outbound, nextState)
+			notifyErr = sendDoctorNotification(alertSender(identity, "doctor"), statePath, outbound, nextState)
 		} else {
 			if err := dailycheck.SaveNotificationState(statePath, nextState); err != nil {
 				notifyErr = fmt.Errorf("saving doctor state: %w", err)
@@ -153,30 +159,20 @@ func runDoctorCmd(args []string) {
 	}
 }
 
-func sendDoctorNotification(home, statePath, message string, nextState dailycheck.NotificationState) error {
-	path := discordnotify.PathForHome(home)
-	cfg, err := discordnotify.Load(path)
-	if err != nil {
-		return fmt.Errorf("loading Discord config: %w", err)
-	}
-	if cfg.WebhookURL == "" {
-		fmt.Fprintf(os.Stderr, "doctor: notable result, but Discord is not configured for this user (%s)\n", path)
-		nextState.PendingMessage = ""
-		if err := dailycheck.SaveNotificationState(statePath, nextState); err != nil {
-			return fmt.Errorf("saving doctor state: %w", err)
-		}
-		return nil
-	}
-
+func sendDoctorNotification(sender alerts.Sender, statePath, message string, nextState dailycheck.NotificationState) error {
 	// Persist the outbound message before posting it. If Discord or the host
 	// disappears mid-send, the next doctor run retries the incident instead of
-	// silently losing an auto-recovered problem that is no longer reproducible.
+	// silently losing a problem that is no longer new by then.
 	nextState.PendingMessage = message
 	if err := dailycheck.SaveNotificationState(statePath, nextState); err != nil {
 		return fmt.Errorf("saving pending Discord report: %w", err)
 	}
-	if err := discordnotify.Send(cfg.WebhookURL, message); err != nil {
+	outcome, err := sender.Send(alerts.Doctor, "", message)
+	if err != nil {
 		return fmt.Errorf("sending Discord report: %w", err)
+	}
+	if outcome == alerts.NoWebhook {
+		fmt.Fprintln(os.Stderr, "doctor: notable result, but Discord is not configured for this user")
 	}
 	nextState.PendingMessage = ""
 	if err := dailycheck.SaveNotificationState(statePath, nextState); err != nil {
@@ -194,7 +190,7 @@ func sendDoctorNotification(home, statePath, message string, nextState dailychec
 // runas for the amp subprocess itself when doctor runs as root.
 func ampDoctorAnalyzer(ctx context.Context, identity *user.User, executorFlag, workdirFlag string) (dailycheck.Analyzer, error) {
 	twCfg, err := threadwatch.LoadConfig(threadwatch.DefaultConfigPath(identity.HomeDir))
-	if err != nil {
+	if err != nil && !errors.Is(err, alerts.ErrSettings) {
 		return nil, fmt.Errorf("loading %s for amp settings: %w", threadwatch.DefaultConfigPath(identity.HomeDir), err)
 	}
 	ampCfg := twCfg.Review.Amp

@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/allowfiles"
-	"github.com/m-rk/agentmux/daemon/internal/discordnotify"
 	"github.com/m-rk/agentmux/daemon/internal/liveguard"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
 const (
@@ -523,14 +524,12 @@ func handleClaudeTrustDialog(tmux func(args ...string) *exec.Cmd, name, socket, 
 	notified := fields[claudeTrustDialogNotifyField] == "true"
 	switch {
 	case open && !notified:
-		cfg, cfgErr := discordnotify.Load(discordnotify.DefaultPath())
-		if cfgErr == nil && cfg.WebhookURL != "" {
-			msg := fmt.Sprintf("🟡 %s: stuck on Claude Code's workspace-trust prompt (often follows a workdir rename) — accept it once interactively (run `claude` in that workdir) to unblock.", session)
-			if sendErr := discordnotify.Send(cfg.WebhookURL, msg); sendErr != nil {
-				fmt.Printf("warning: sending Discord notification for %s: %v\n", name, sendErr)
-			} else {
-				_ = SetRegistryField(name, claudeTrustDialogNotifyField, "true")
-			}
+		msg := fmt.Sprintf("🟡 %s: stuck on Claude Code's workspace-trust prompt (often follows a workdir rename) — accept it once interactively (run `claude` in that workdir) to unblock.", session)
+		outcome, sendErr := alerts.Sender{Home: runas.CurrentUserHome(), Logf: logAlert(name)}.Send(alerts.WorkspaceTrust, name, msg)
+		if sendErr != nil {
+			fmt.Printf("warning: sending Discord notification for %s: %v\n", name, sendErr)
+		} else if outcome == alerts.Sent {
+			_ = SetRegistryField(name, claudeTrustDialogNotifyField, "true")
 		}
 	case !open && notified:
 		_ = SetRegistryField(name, claudeTrustDialogNotifyField, "false")
@@ -643,23 +642,26 @@ func ensureClaudeAuthNotified(name, runUser, displayName string) {
 	notifiedExpired := fields["AGENTMUX_AUTH_NOTIFIED_EXPIRED"] == "true"
 	notifiedSoon := fields["AGENTMUX_AUTH_NOTIFIED_EXPIRING"] == "true"
 
-	notify := func(msg string) {
-		cfg, err := discordnotify.Load(discordnotify.DefaultPath())
-		if err != nil || cfg.WebhookURL == "" {
-			return
-		}
-		if err := discordnotify.Send(cfg.WebhookURL, msg); err != nil {
+	// done is whether this has been dealt with. Only a failed send is worth
+	// another try on the next tick.
+	notify := func(stage alerts.LoginStage, msg string) (done bool) {
+		sender := alerts.Sender{Home: runas.CurrentUserHome(), Logf: logAlert(name)}
+		if _, err := sender.SendLogin(name, stage, msg); err != nil {
 			fmt.Printf("warning: sending Discord notification for %s: %v\n", name, err)
+			return false
 		}
+		return true
 	}
 
 	switch {
 	case expired && !notifiedExpired:
-		notify(fmt.Sprintf("🔴 %s: Claude Code's refresh token has expired — the session will stop working on its next token refresh. Re-authenticate with: agentmux auth login -instance %s", displayName, name))
-		_ = SetRegistryField(name, "AGENTMUX_AUTH_NOTIFIED_EXPIRED", "true")
+		if notify(alerts.LoginExpired, fmt.Sprintf("🔴 %s: Claude Code's refresh token has expired — the session will stop working on its next token refresh. Re-authenticate with: agentmux auth login -instance %s", displayName, name)) {
+			_ = SetRegistryField(name, "AGENTMUX_AUTH_NOTIFIED_EXPIRED", "true")
+		}
 	case expiringSoon && !notifiedSoon:
-		notify(fmt.Sprintf("🟡 %s: Claude Code's refresh token expires %s — re-authenticate soon with `agentmux auth login -instance %s` to avoid an interruption.", displayName, status.RefreshExpiresAt.Format(time.RFC1123), name))
-		_ = SetRegistryField(name, "AGENTMUX_AUTH_NOTIFIED_EXPIRING", "true")
+		if notify(alerts.LoginExpiring, fmt.Sprintf("🟡 %s: Claude Code's refresh token expires %s — re-authenticate soon with `agentmux auth login -instance %s` to avoid an interruption.", displayName, status.RefreshExpiresAt.Format(time.RFC1123), name)) {
+			_ = SetRegistryField(name, "AGENTMUX_AUTH_NOTIFIED_EXPIRING", "true")
+		}
 	case !expired && !expiringSoon:
 		// Healthy again (e.g. the user re-authenticated) — clear both
 		// flags so a future expiry gets a fresh notification instead of
@@ -670,6 +672,16 @@ func ensureClaudeAuthNotified(name, runUser, displayName string) {
 		if notifiedSoon {
 			_ = SetRegistryField(name, "AGENTMUX_AUTH_NOTIFIED_EXPIRING", "false")
 		}
+		if err := alerts.LogFor(runas.CurrentUserHome()).LoginGood(name); err != nil {
+			fmt.Printf("warning: alert log for %s: %v\n", name, err)
+		}
+	}
+}
+
+// logAlert prints what the alert sender has to say to the tick's journal.
+func logAlert(name string) func(string, ...any) {
+	return func(format string, args ...any) {
+		fmt.Printf("%s: "+format+"\n", append([]any{name}, args...)...)
 	}
 }
 

@@ -46,9 +46,22 @@ func (platformProber) Probe(ctx context.Context, instance *pb.Instance) []Health
 	return issues
 }
 
+// stoppedOnPurpose reports whether a session that isn't running is meant not
+// to be. Stopping one through agentmux disables its service, which nothing
+// else does to a session that is still configured.
+var stoppedOnPurpose = func(ctx context.Context, instance *pb.Instance) bool {
+	props, err := systemdProperties(ctx, "agentmux-"+instance.Name+".service")
+	return err == nil && serviceSwitchedOff(props)
+}
+
+func serviceSwitchedOff(props map[string]string) bool {
+	return props["LoadState"] == "loaded" && props["UnitFileState"] == "disabled" &&
+		(props["ActiveState"] == "inactive" || props["ActiveState"] == "failed")
+}
+
 func systemdProperties(ctx context.Context, unit string) (map[string]string, error) {
 	out, err := exec.CommandContext(ctx, "systemctl", "show", unit,
-		"--property=LoadState,ActiveState,SubState,Result,ExecMainStatus,NRestarts").CombinedOutput()
+		"--property=LoadState,UnitFileState,ActiveState,SubState,Result,ExecMainStatus,NRestarts").CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("systemctl show %s: %w: %s", unit, err, strings.TrimSpace(string(out)))
 	}

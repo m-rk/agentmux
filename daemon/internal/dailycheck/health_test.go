@@ -40,3 +40,31 @@ func TestCodexIdlePlaceholderSkipsPaneEmpty(t *testing.T) {
 		}
 	}
 }
+
+// A session someone stopped has nothing to report or repair; one that died does.
+func TestRunLeavesOutSessionsStoppedOnPurpose(t *testing.T) {
+	saved := stoppedOnPurpose
+	defer func() { stoppedOnPurpose = saved }()
+	stoppedOnPurpose = func(_ context.Context, i *pb.Instance) bool { return i.Name == "stopped" }
+
+	client := &fakeClient{instances: []*pb.Instance{
+		{Name: "died", Status: pb.Status_STATUS_DEAD},
+		{Name: "stopped", Status: pb.Status_STATUS_DEAD},
+	}}
+	_, issues, err := collectHealth(context.Background(), client, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 1 || issues[0].Instance != "died" {
+		t.Errorf("issues = %+v, want only the session that died", issues)
+	}
+
+	client.instances = client.instances[1:]
+	report, err := Run(context.Background(), client, nil, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Stopped) != 1 || report.Checked != 0 || len(report.BeforeIssues) != 0 {
+		t.Errorf("report = %+v, want one stopped session and no issues", report)
+	}
+}
