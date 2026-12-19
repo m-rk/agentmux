@@ -83,6 +83,9 @@ type Signal struct {
 	Reason   string    `json:"reason"`             // one line, human readable
 	Evidence string    `json:"evidence,omitempty"` // capped excerpt
 	Resolved bool      `json:"resolved,omitempty"` // condition cleared
+	// AlertOff is set when the alert wasn't sent because its kind was
+	// switched off (alerts.send) at the time.
+	AlertOff bool `json:"alert_off,omitempty"`
 	// Judgment holds Jev's verdict when one was requested (nil otherwise).
 	Judgment *Judgment `json:"judgment,omitempty"`
 }

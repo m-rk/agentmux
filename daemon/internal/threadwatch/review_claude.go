@@ -103,6 +103,7 @@ type reviewStatPayload struct {
 	TotalTokens      int64   `json:"total_tokens"`
 	AlertsPaged      int64   `json:"alerts_paged"`
 	AlertsSuppressed int64   `json:"alerts_suppressed"`
+	AlertsOff        int64   `json:"alerts_off"`
 }
 
 type reviewClusterPayload struct {
@@ -142,6 +143,7 @@ func buildReviewPayload(input ReviewInput) reviewPayload {
 			TotalTokens:      s.TotalTokens,
 			AlertsPaged:      s.AlertsPaged,
 			AlertsSuppressed: s.AlertsSuppressed,
+			AlertsOff:        s.AlertsOff,
 		})
 	}
 	for _, c := range input.Clusters {

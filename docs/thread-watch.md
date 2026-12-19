@@ -69,6 +69,14 @@ alerts:
                          # the operator resolving a wait themselves, or a
                          # limit clearing on its own, isn't news — see
                          # docs/design/thread-watch.md's "Alerting")
+  send:                 # which kinds are sent; see "Choosing which alerts are sent"
+    stalled_turn: true
+    awaiting_user: true
+    usage_limit: true
+    error_loop: true
+    auth_failed: true
+    died_mid_turn: true
+    resolved: true       # the "resolved" follow-ups, for every kind
 
 jev:
   mode: shadow            # off | shadow | live — see "Shadow vs. live Jev" below
@@ -105,6 +113,9 @@ instances:
   noisy-instance:
     thresholds:
       slow_turn_min: 15m   # per-instance threshold override
+    alerts:
+      send:
+        stalled_turn: false  # per-instance, over the host's alerts.send
 ```
 
 Every duration accepts either a Go duration string (`10m`, `2h30m`) or a bare
@@ -193,6 +204,39 @@ cut-off fragment glued to its own input box. See
 full dedup/rate-limit/resolved rules, including why `awaiting_user` and
 `usage_limit` never get a "resolved" follow-up message.
 
+### Choosing which alerts are sent
+
+Every kind is sent unless you switch it off under `alerts.send`. To hear only
+about a lost login or a session that died:
+
+```yaml
+alerts:
+  send:
+    stalled_turn: false
+    awaiting_user: false
+    usage_limit: false
+    error_loop: false
+```
+
+- A kind that's off is still detected and recorded, still shows in
+  `threadwatch status`, and is counted in the nightly review. It doesn't count
+  towards `max_per_hour` or the "N more held" line.
+- "Resolved" messages follow their kind: none is sent for an alert that
+  wasn't. `resolved: false` switches them off for every kind.
+- An instance can set its own `alerts.send`, which wins over the host's for
+  the kinds it names, on or off. The other `alerts` settings are host-wide.
+- An unknown kind stops thread watch from starting, with an error that lists
+  the valid ones. `agentmux doctor` and the nightly review read the same file
+  and stop on it too.
+
+Restart thread watch after a change: `sudo systemctl restart
+agentmux-threadwatch`. Its log and `threadwatch status` both say which kinds
+are off. `status` reads the file as it is now, so it can be ahead of a service
+that hasn't been restarted.
+
+This covers thread watch's own alerts only, not the nightly digest or
+agentmux's other Discord messages.
+
 ## Running it
 
 ```sh
@@ -216,7 +260,8 @@ agentmux threadwatch status -json        # for scripts
 
 Lists every intervene signal that's still open (fired and not since
 resolved) in the window, one row per `(instance, thread, code)`, with the
-most recent Jev verdict if one was scored. An empty result means nothing is
+most recent Jev verdict if one was scored, then which kinds of alert are
+switched off, if any (with `-json`, `alert_off: true` on the row). An empty result means nothing is
 currently waiting on you — it does not mean nothing happened; insights (slow
 turns, recovered errors, and the rest) are logged but only ever show up in
 the nightly digest, not here.

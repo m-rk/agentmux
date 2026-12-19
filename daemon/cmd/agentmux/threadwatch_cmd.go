@@ -35,7 +35,8 @@ Usage:
   agentmux threadwatch serve [-socket PATH] [-config PATH] [-interval 20s] [-dry-run] [-once]
                                run (or single-step) the poll loop
   agentmux threadwatch status [-since 24h] [-json]
-                               show open intervene signals and recent Jev verdicts
+                               show open intervene signals, recent Jev verdicts,
+                               and which kinds of alert are off
   agentmux threadwatch install [-run-user USER] [-print]
                                (Linux, root) install agentmux-threadwatch.service
   agentmux threadwatch review ...
@@ -122,6 +123,10 @@ func runThreadwatchServeCmd(args []string) {
 		log.Printf("threadwatch: Jev %s (%s)", cfg.Jev.Mode, keyNote)
 	}
 
+	for _, line := range cfg.SendSummary() {
+		log.Printf("threadwatch: %s", line)
+	}
+
 	runner := &threadwatch.Runner{
 		Config:       cfg,
 		Store:        store,
@@ -200,6 +205,7 @@ type openSignal struct {
 	Time     time.Time             `json:"time"`
 	Reason   string                `json:"reason"`
 	Judgment *threadwatch.Judgment `json:"judgment,omitempty"`
+	AlertOff bool                  `json:"alert_off,omitempty"` // alerts of this kind are switched off for this instance
 }
 
 // runThreadwatchStatusCmd is `agentmux threadwatch status`: reads the local
@@ -228,9 +234,17 @@ func runThreadwatchStatusCmd(args []string) {
 		log.Fatalf("threadwatch status: %v", err)
 	}
 
+	// What's open doesn't depend on the config, so a mistake in it is
+	// reported without hiding the rest.
+	cfg, cfgErr := threadwatch.LoadConfig(threadwatch.DefaultConfigPath(home))
+	if cfgErr != nil {
+		fmt.Fprintf(os.Stderr, "threadwatch status: can't tell which alerts are off: %v\n", cfgErr)
+	}
+
 	open := openIntervene(signals)
 	rows := make([]openSignal, 0, len(open))
 	for _, s := range open {
+		s.AlertOff = !cfg.Sends(s.Instance, s.Code)
 		rows = append(rows, s)
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -249,6 +263,11 @@ func runThreadwatchStatusCmd(args []string) {
 		return
 	}
 
+	defer func() {
+		if lines := cfg.SendSummary(); len(lines) > 0 {
+			fmt.Printf("\n%s\n", strings.Join(lines, "\n"))
+		}
+	}()
 	if len(rows) == 0 {
 		fmt.Printf("no open intervene signals in the last %s\n", *since)
 		return

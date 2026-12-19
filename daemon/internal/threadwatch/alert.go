@@ -18,6 +18,7 @@ type Sender func(message string) error
 // sent.
 type Decision struct {
 	Page    bool   // a message was actually sent
+	Off     bool   // not sent because the signal's kind is switched off
 	Reason  string // one line: why it did or didn't page
 	Message string // the formatted message, sent or not (for logging)
 }
@@ -126,6 +127,13 @@ func (a *Alerter) Handle(sig Signal) Decision {
 		shadowNote = fmt.Sprintf("%s: would suppress (%s)", mode, jo.detail)
 	}
 
+	// After the gates above, so a signal of a kind that's off is recorded
+	// just as it would be if it were on; before dedup and the hourly limit,
+	// so it uses up neither.
+	if !a.cfg.Sends(sig.Instance, sig.Code) {
+		return Decision{Off: true, Reason: withShadowNote(shadowNote, "off: "+sig.Code+" alerts are switched off")}
+	}
+
 	key := dedupKey(sig)
 	if last, ok := a.lastPaged[key]; ok {
 		if elapsed := a.now().Sub(last); elapsed < a.cfg.Alerts.Cooldown {
@@ -206,6 +214,11 @@ func (a *Alerter) handleResolvedLocked(sig Signal) Decision {
 	last, ok := a.lastPaged[key]
 	if !ok || a.now().Sub(last) > a.cfg.Alerts.ResolvedAfter {
 		return Decision{Page: false, Reason: "resolved: no recent page"}
+	}
+	if !a.cfg.Sends(sig.Instance, ResolvedKind) {
+		// Only the message is off: the condition still cleared.
+		delete(a.lastPaged, key)
+		return Decision{Page: false, Reason: "resolved: notices are switched off"}
 	}
 	msg := formatResolved(a.host, sig)
 	if err := a.send(msg); err != nil {

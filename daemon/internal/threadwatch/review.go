@@ -52,6 +52,7 @@ type InstanceReviewStats struct {
 	TotalTokens      int64
 	AlertsPaged      int64 // intervene signals that were not suppressed by a live Jev gate
 	AlertsSuppressed int64 // intervene signals a live Jev gate would have (or did) hold
+	AlertsOff        int64 // intervene signals not sent because their kind was switched off
 }
 
 // evidenceCandidate is Cluster's working state while BuildReview accumulates
@@ -182,6 +183,8 @@ func BuildReview(events []Event, signals []Signal, cfg Config, since, until time
 			if jo.applied && !jo.pass {
 				s.AlertsSuppressed++
 				addToCluster(clusters, sig, turnIndex, until)
+			} else if sig.AlertOff {
+				s.AlertsOff++
 			} else {
 				s.AlertsPaged++
 			}
@@ -453,7 +456,7 @@ func FormatAllQuiet(host string, input ReviewInput) string {
 // FormatAllQuiet: total turns, alerts sent (and held, if any), and the
 // slowest instance by p90 turn duration.
 func headline(input ReviewInput) string {
-	var totalTurns, alertsPaged, alertsSuppressed int64
+	var totalTurns, alertsPaged, alertsSuppressed, alertsOff int64
 	var slowInstance string
 	var slowP90 time.Duration
 	for _, instance := range sortedInstances(input.Stats) {
@@ -461,6 +464,7 @@ func headline(input ReviewInput) string {
 		totalTurns += s.Turns
 		alertsPaged += s.AlertsPaged
 		alertsSuppressed += s.AlertsSuppressed
+		alertsOff += s.AlertsOff
 		if s.P90TurnDuration > slowP90 {
 			slowP90 = s.P90TurnDuration
 			slowInstance = instance
@@ -472,6 +476,9 @@ func headline(input ReviewInput) string {
 	}
 	if alertsSuppressed > 0 {
 		parts = append(parts, fmt.Sprintf("%d held by the model gate", alertsSuppressed))
+	}
+	if alertsOff > 0 {
+		parts = append(parts, fmt.Sprintf("%d not sent (kind switched off)", alertsOff))
 	}
 	if slowInstance != "" {
 		parts = append(parts, fmt.Sprintf("slowest: %s (p90 %s)", slowInstance, slowP90.Round(time.Second)))
@@ -506,13 +513,13 @@ func FormatReport(host string, input ReviewInput, result ReviewResult) string {
 	}
 
 	b.WriteString("## Stats\n\n")
-	b.WriteString("| Instance | Turns | p50 turn | p90 turn | API err | Tool err | Auth err | Compactions | Tokens | Paged | Suppressed |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| Instance | Turns | p50 turn | p90 turn | API err | Tool err | Auth err | Compactions | Tokens | Paged | Suppressed | Off |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, instance := range sortedInstances(input.Stats) {
 		s := input.Stats[instance]
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %d | %d | %d | %d | %d | %d | %d |\n",
+		fmt.Fprintf(&b, "| %s | %d | %s | %s | %d | %d | %d | %d | %d | %d | %d | %d |\n",
 			instance, s.Turns, s.P50TurnDuration.Round(time.Second), s.P90TurnDuration.Round(time.Second),
-			s.APIErrors, s.ToolErrors, s.AuthErrors, s.Compactions, s.TotalTokens, s.AlertsPaged, s.AlertsSuppressed)
+			s.APIErrors, s.ToolErrors, s.AuthErrors, s.Compactions, s.TotalTokens, s.AlertsPaged, s.AlertsSuppressed, s.AlertsOff)
 	}
 	b.WriteString("\n")
 

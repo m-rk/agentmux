@@ -288,6 +288,7 @@ func (r *Runner) Cycle(ctx context.Context) error {
 			// stored (and ranked) as an insight instead.
 			sig.Tier = TierInsight
 		}
+		sig.AlertOff = decision.Off
 
 		log.Printf("threadwatch: %s %s %s: %s", sig.Instance, sig.Code, sig.Tier, decision.Reason)
 		if r.OnDecision != nil {

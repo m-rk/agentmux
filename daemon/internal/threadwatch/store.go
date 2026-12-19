@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,12 +58,23 @@ func LoadConfig(path string) (Config, error) {
 
 	mergeThresholds(&cfg.Thresholds, y.Thresholds)
 	mergeAlerts(&cfg.Alerts, y.Alerts)
+	if y.Alerts != nil {
+		if cfg.Alerts.Send, err = checkSend("alerts.send", y.Alerts.Send); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
 	mergeJev(&cfg.Jev, y.Jev)
 	mergeReview(&cfg.Review, y.Review)
 	if len(y.Instances) > 0 {
 		cfg.Instances = make(map[string]InstanceConf, len(y.Instances))
 		for name, ic := range y.Instances {
-			cfg.Instances[name] = ic.toInstanceConf()
+			conf := ic.toInstanceConf()
+			if ic.Alerts != nil {
+				if conf.Send, err = checkSend("instances."+name+".alerts.send", ic.Alerts.Send); err != nil {
+					return Config{}, fmt.Errorf("%s: %w", path, err)
+				}
+			}
+			cfg.Instances[name] = conf
 		}
 	}
 
@@ -83,6 +96,32 @@ func LoadConfig(path string) (Config, error) {
 	checkAmpAPIKey(&cfg.Review.Amp, path)
 
 	return cfg, nil
+}
+
+// checkSend validates one alerts.send map. An unknown name is an error, and
+// so is a name with no value, which YAML would otherwise read as false.
+func checkSend(field string, src map[string]*bool) (AlertSend, error) {
+	if len(src) == 0 {
+		return nil, nil
+	}
+	valid := sendNames()
+	names := make([]string, 0, len(src))
+	for name := range src {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	send := make(AlertSend, len(src))
+	for _, name := range names {
+		if !slices.Contains(valid, name) {
+			return nil, fmt.Errorf("unknown kind %q in %s (want %s)", name, field, strings.Join(valid, ", "))
+		}
+		if src[name] == nil {
+			return nil, fmt.Errorf("%s.%s has no value (want true or false)", field, name)
+		}
+		send[name] = *src[name]
+	}
+	return send, nil
 }
 
 // validAmpExecutor reports whether executor is "local" or "runner:<id>"
@@ -185,6 +224,14 @@ type yamlAlertConfig struct {
 	Cooldown      *yamlDuration `yaml:"cooldown"`
 	MaxPerHour    *int          `yaml:"max_per_hour"`
 	ResolvedAfter *yamlDuration `yaml:"resolved_window"`
+
+	Send map[string]*bool `yaml:"send"`
+}
+
+// yamlInstanceAlerts is an instance's alerts block: only send can be set
+// per instance.
+type yamlInstanceAlerts struct {
+	Send map[string]*bool `yaml:"send"`
 }
 
 type yamlJevConfig struct {
@@ -218,6 +265,8 @@ type yamlInstanceConf struct {
 	Jev        *bool           `yaml:"jev"`
 	Review     *bool           `yaml:"review"`
 	Thresholds *yamlThresholds `yaml:"thresholds"`
+
+	Alerts *yamlInstanceAlerts `yaml:"alerts"`
 }
 
 func (y yamlInstanceConf) toInstanceConf() InstanceConf {

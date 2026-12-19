@@ -133,7 +133,12 @@ Alerts reuse `discordnotify` and the webhook from
   the operator resolving a wait themselves, or a limit clearing on its own,
   isn't news. Dedup state still clears for both, so a fresh wait/episode can
   page again right away rather than waiting out the cooldown.
-- Quiet hours are **not implemented**: every alert pages immediately
+- Each kind can be switched off, per host or per instance (`alerts.send`).
+  That is checked after the Jev and waiting-on-you gates, so the record is the
+  same either way, and before dedup and the hourly limit, so it uses up
+  neither. The names are one flat list, with `resolved` beside the codes, so
+  agentmux's other Discord senders can join it later.
+- Quiet hours are **not implemented**: every alert that's on pages immediately
   regardless of time of day (see "Open questions").
 
 ## Nightly review and digest
