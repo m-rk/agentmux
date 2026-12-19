@@ -139,7 +139,7 @@ func TestProvenance(t *testing.T) {
 }
 
 func TestReasonRetryable(t *testing.T) {
-	if !ReasonBusy.Retryable() || ReasonPrompt.Retryable() || ReasonDead.Retryable() || ReasonDraft.Retryable() {
+	if !ReasonBusy.Retryable() || !ReasonDraft.Retryable() || ReasonPrompt.Retryable() || ReasonDead.Retryable() {
 		t.Fatal("retryable set")
 	}
 }

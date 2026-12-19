@@ -27,7 +27,7 @@ const (
 	ReasonNotFound    Reason = "not_found"   // no such instance, or no such thread
 	ReasonNotLocal    Reason = "not_local"   // another host; needs the gateway
 	ReasonDead        Reason = "dead"        // instance has no live session
-	ReasonBusy        Reason = "busy"        // mid-turn
+	ReasonBusy        Reason = "busy"        // mid-turn, or something else is typing into it
 	ReasonPrompt      Reason = "prompt"      // showing a choice/permission prompt; needs a person
 	ReasonDraft       Reason = "draft"       // someone has unsent text in the input box
 	ReasonUnsupported Reason = "unsupported" // agent has no safe send path
@@ -38,9 +38,11 @@ const (
 )
 
 // Retryable reports whether the same send may succeed later without anyone
-// intervening. A prompt or draft needs a person first.
+// intervening. A prompt needs a person first. A draft often clears by itself,
+// as whoever is typing sends it; a retry is checked afresh, so it still never
+// goes in over unsent text.
 func (r Reason) Retryable() bool {
-	return r == ReasonBusy || r == ReasonFailed || r == ReasonRateLimited
+	return r == ReasonBusy || r == ReasonDraft || r == ReasonFailed || r == ReasonRateLimited
 }
 
 // State is what a session's pane says about taking input.

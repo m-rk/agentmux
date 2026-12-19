@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,7 +26,7 @@ type SendRequest struct {
 	By          string
 	From        string
 	Correlation string
-	Wait        time.Duration // wait out a busy session for up to this long
+	Wait        time.Duration // wait out a busy session, and sends ahead of this one, for up to this long
 	Confirm     time.Duration // watch this long for the turn starting
 	// Doorbell makes the send a wake-up nudge: if the session is busy, or
 	// already holds an undelivered doorbell, succeed without sending.
@@ -212,15 +213,23 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	return finish(err)
 }
 
+// checkAuditWritable opens the log for appending and writes nothing. It
+// leaves no file of its own for a send at the same moment to trip over.
 func checkAuditWritable(path string) error {
-	if err := safesend.Append(path+".probe", safesend.AuditEntry{}); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.Remove(path + ".probe")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // sendTmux delivers to a TUI agent through the local daemon: check the pane,
-// paste as one message, submit, then watch for the turn starting.
+// paste as one message, submit, then watch for the turn starting. Sends to
+// one session take turns (see sendTurn): the check and the paste are one step
+// that nothing else typing into the session can come between.
 func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req SendRequest, res *SendResult) error {
 	c, err := e.dial()
 	if err != nil {
@@ -242,18 +251,64 @@ func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req 
 		return Refuse(safesend.ReasonDead, "%s has no live session", instance)
 	}
 
-	deadline := time.Now().Add(req.Wait)
+	turn, err := newSendTurn(instance)
+	if err != nil {
+		return err
+	}
+	defer turn.done()
+	if !req.Doorbell && !req.Midturn {
+		// These two never wait for a turn to end, so they don't queue
+		// behind sends that do.
+		turn.queue()
+	}
+
+	start := time.Now()
+	deadline := start.Add(req.Wait)
+	turnDeadline := start.Add(max(req.Wait, sendTurnGrace))
+	var draftSince time.Time
 	midturn := false
 ready:
 	for {
+		mine, err := turn.take()
+		if err != nil {
+			return Refuse(safesend.ReasonFailed, "taking a turn to send to %s: %v", instance, err)
+		}
+		if !mine && !req.Doorbell && time.Now().Before(deadline) {
+			if err := sleepCtx(ctx, sendTurnPoll); err != nil {
+				return err
+			}
+			continue
+		}
 		pane, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
 			return err
 		}
 		state := safesend.Classify(agent, pane.Content)
+		midturn = false
 		if state == safesend.StateBusy && req.Midturn {
 			state = safesend.ClassifyMidturn(agent, pane.Content)
 			midturn = state == safesend.StateReady
+		}
+		if state != safesend.StateDraft || !mine {
+			draftSince = time.Time{}
+		}
+		if !mine {
+			// Whatever else the pane shows may be the other sender's doing,
+			// so only a running turn settles it.
+			if state == safesend.StateBusy && req.Doorbell {
+				res.Coalesced = true
+				return nil
+			}
+			if state == safesend.StateBusy && !req.Midturn {
+				return Refuse(safesend.ReasonBusy, "%s is mid-turn", instance)
+			}
+			if !time.Now().Before(turnDeadline) {
+				return Refuse(safesend.ReasonBusy, "something else is typing into %s", instance)
+			}
+			if err := sleepCtx(ctx, sendTurnPoll); err != nil {
+				return err
+			}
+			continue
 		}
 		switch state {
 		case safesend.StateReady:
@@ -263,8 +318,12 @@ ready:
 				res.Coalesced = true
 				return nil
 			}
-			if time.Now().Before(deadline) {
-				time.Sleep(2 * time.Second)
+			if left := time.Until(deadline); left > 0 {
+				// Keep the place in the queue, not the input.
+				turn.release()
+				if err := sleepCtx(ctx, min(left, 2*time.Second)); err != nil {
+					return err
+				}
 				continue
 			}
 			return Refuse(safesend.ReasonBusy, "%s is mid-turn", instance)
@@ -274,6 +333,18 @@ ready:
 			if req.Doorbell && safesend.PendingPaste(agent, pane.Content) {
 				res.Coalesced = true
 				return nil
+			}
+			// The daemon presses Enter even if the sender that asked has
+			// died, so its paste is gone a moment later. Look again before
+			// calling it someone's draft.
+			if draftSince.IsZero() {
+				draftSince = time.Now()
+			}
+			if time.Since(draftSince) < sendDraftRecheck {
+				if err := sleepCtx(ctx, sendTurnPoll); err != nil {
+					return err
+				}
+				continue
 			}
 			return Refuse(safesend.ReasonDraft, "%s has unsent text in its input box", instance)
 		default:
@@ -288,24 +359,36 @@ ready:
 	if !resp.Ok {
 		return Refuse(safesend.ReasonFailed, "%s", resp.Message)
 	}
-	now := time.Now().UTC()
-	res.SubmittedAt = &now
-	if midturn {
-		// The session is busy already, so a busy pane would confirm nothing.
-		res.Midturn = true
-		return nil
-	}
+	submitted := time.Now()
+	at := submitted.UTC()
+	res.SubmittedAt = &at
+	// A session that was busy already would confirm nothing.
+	res.Midturn = midturn
 
-	until := time.Now().Add(req.Confirm)
-	for time.Now().Before(until) {
-		time.Sleep(500 * time.Millisecond)
+	// Watch for the turn starting. The input is held until the message has
+	// left the box, so the next sender doesn't take it for a draft, and for
+	// a moment more so that it sees the turn this one started.
+	held := true
+	for held || !midturn && time.Since(submitted) < req.Confirm {
+		if err := sleepCtx(ctx, sendTurnPoll); err != nil {
+			break
+		}
 		pane, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
 			break
 		}
-		if safesend.Classify(agent, pane.Content) == safesend.StateBusy {
+		state := safesend.Classify(agent, pane.Content)
+		if state == safesend.StateBusy && !midturn {
 			res.Confirmed = true
 			break
+		}
+		if midturn {
+			state = safesend.ClassifyMidturn(agent, pane.Content)
+		}
+		since := time.Since(submitted)
+		if held && (since >= sendSettleMax || state != safesend.StateDraft && (midturn || since >= sendSettle)) {
+			turn.done()
+			held = false
 		}
 	}
 	return nil

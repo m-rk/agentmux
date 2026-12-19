@@ -66,7 +66,7 @@ func startDraftDaemon(t *testing.T, d pb.AgentmuxDaemonServer) Env {
 func auditEntries(t *testing.T, home string) []safesend.AuditEntry {
 	t.Helper()
 	b, err := os.ReadFile(auditLog(home))
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || len(b) == 0 && err == nil {
 		return nil
 	}
 	if err != nil {
@@ -181,5 +181,26 @@ func TestDryRunIsNotAudited(t *testing.T) {
 	}
 	if got := auditEntries(t, home)[before:]; len(got) != 0 {
 		t.Fatalf("dry run audited: %+v", got)
+	}
+}
+
+// TestAuditCheckAtOnce: sends at the same moment each find the log writable
+// (AMUX-162). They used to share a probe file and remove each other's.
+func TestAuditCheckAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "send-audit.jsonl")
+	errs := make(chan error)
+	for range 8 {
+		go func() {
+			var err error
+			for i := 0; i < 200 && err == nil; i++ {
+				err = checkAuditWritable(path)
+			}
+			errs <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }

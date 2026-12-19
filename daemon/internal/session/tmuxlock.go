@@ -12,11 +12,12 @@ import (
 // withTmuxInputLock serializes every caller that types into name's tmux
 // pane via send-keys: the nightly compact-on-update restart
 // (compactAndResolveResume), the periodic Remote Control reconnect
-// (ensureClaudeRemoteControl), and Discord collaboration delivery
-// (syncCollaboration). Each only checks "does the pane look idle" as its
-// own proxy for "safe to type" — not airtight, since there's a real gap
-// between sending a keystroke sequence and Claude Code actually consuming
-// and rendering a response to it. A second caller landing in that gap
+// (ensureClaudeRemoteControl), Discord collaboration delivery
+// (syncCollaboration), and `sessions send` (through TryTmuxInputLock).
+// Each only checks "does the pane look idle" as its own proxy for "safe to
+// type" — not airtight, since there's a real gap between
+// sending a keystroke sequence and Claude Code actually consuming and
+// rendering a response to it. A second caller landing in that gap
 // sees the same unchanged pane, also concludes it's safe, and its literal
 // text lands concatenated onto the first caller's still-unsubmitted input
 // line. Confirmed live: Discord collab digests arriving with a stray
@@ -37,17 +38,33 @@ import (
 // already runs as the target user (macOS, and the periodic tick on
 // Linux, which runs as the unit's own User=).
 func withTmuxInputLock(home string, owner *user.User, name string, waitBlocking bool, fn func() error) (ok bool, err error) {
+	release, err := lockTmuxInput(home, owner, name, waitBlocking)
+	if err != nil || release == nil {
+		return false, err
+	}
+	defer release()
+	return true, fn()
+}
+
+// TryTmuxInputLock takes name's input lock if it is free (see
+// withTmuxInputLock). release is nil when someone else holds it. The kernel
+// drops the lock if the holder dies, so a crash never leaves it held.
+func TryTmuxInputLock(home string, owner *user.User, name string) (release func(), err error) {
+	return lockTmuxInput(home, owner, name, false)
+}
+
+func lockTmuxInput(home string, owner *user.User, name string, waitBlocking bool) (release func(), err error) {
 	lockDir := filepath.Join(home, ".agentmux", name)
 	dirExisted := true
 	if _, statErr := os.Stat(lockDir); os.IsNotExist(statErr) {
 		dirExisted = false
 	}
 	if mkErr := os.MkdirAll(lockDir, 0o755); mkErr != nil {
-		return false, fmt.Errorf("preparing tmux input lock dir for %s: %w", name, mkErr)
+		return nil, fmt.Errorf("preparing tmux input lock dir for %s: %w", name, mkErr)
 	}
 	if owner != nil && !dirExisted {
 		if chErr := chownTo(lockDir, owner); chErr != nil {
-			return false, fmt.Errorf("setting owner of tmux input lock dir for %s: %w", name, chErr)
+			return nil, fmt.Errorf("setting owner of tmux input lock dir for %s: %w", name, chErr)
 		}
 	}
 
@@ -58,12 +75,12 @@ func withTmuxInputLock(home string, owner *user.User, name string, waitBlocking 
 	}
 	f, openErr := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
 	if openErr != nil {
-		return false, fmt.Errorf("opening tmux input lock for %s: %w", name, openErr)
+		return nil, fmt.Errorf("opening tmux input lock for %s: %w", name, openErr)
 	}
-	defer f.Close()
 	if owner != nil && !fileExisted {
 		if chErr := chownTo(lockPath, owner); chErr != nil {
-			return false, fmt.Errorf("setting owner of tmux input lock file for %s: %w", name, chErr)
+			f.Close()
+			return nil, fmt.Errorf("setting owner of tmux input lock file for %s: %w", name, chErr)
 		}
 	}
 
@@ -72,13 +89,16 @@ func withTmuxInputLock(home string, owner *user.User, name string, waitBlocking 
 		mode |= unix.LOCK_NB
 	}
 	if flockErr := unix.Flock(int(f.Fd()), mode); flockErr != nil {
+		f.Close()
 		if !waitBlocking && flockErr == unix.EWOULDBLOCK {
-			return false, nil
+			return nil, nil
 		}
-		return false, fmt.Errorf("acquiring tmux input lock for %s: %w", name, flockErr)
+		return nil, fmt.Errorf("acquiring tmux input lock for %s: %w", name, flockErr)
 	}
-	defer unix.Flock(int(f.Fd()), unix.LOCK_UN)
-	return true, fn()
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 // tmuxLockHomeAndOwner resolves the (home, owner) pair withTmuxInputLock

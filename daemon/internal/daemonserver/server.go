@@ -11,6 +11,7 @@ import (
 	"log"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/creack/pty"
@@ -29,6 +30,7 @@ const pollInterval = 2 * time.Second
 type Server struct {
 	pb.UnimplementedAgentmuxDaemonServer
 	runTaskCheck func(context.Context, taskcheck.Target) taskcheck.Result
+	typing       sync.Map // instance name -> chan struct{}, see lockTyping
 }
 
 func New() *Server {
@@ -340,6 +342,11 @@ func (s *Server) SendText(ctx context.Context, req *pb.SendTextRequest) (*pb.Sen
 	if err != nil {
 		return &pb.SendTextResponse{Ok: false, Message: err.Error()}, nil
 	}
+	unlock, err := s.lockTyping(ctx, req.Instance)
+	if err != nil {
+		return &pb.SendTextResponse{Ok: false, Message: fmt.Sprintf("waiting to paste into %s: %v", req.Instance, err)}, nil
+	}
+	defer unlock()
 	buffer := fmt.Sprintf("agentmux-send-%d", time.Now().UnixNano())
 	load := runas.CurrentUserCommand("tmux", "-S", socket, "load-buffer", "-b", buffer, "-")
 	load.Stdin = strings.NewReader(req.Text)
@@ -359,6 +366,21 @@ func (s *Server) SendText(ctx context.Context, req *pb.SendTextRequest) (*pb.Sen
 		}
 	}
 	return &pb.SendTextResponse{Ok: true}, nil
+}
+
+// lockTyping waits until no other SendText is between its paste and its
+// Enter in instance. Callers take turns themselves (ops.sendTurn), but one
+// that dies mid-call gives up its turn while its paste is still finishing
+// here.
+func (s *Server) lockTyping(ctx context.Context, instance string) (unlock func(), err error) {
+	v, _ := s.typing.LoadOrStore(instance, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // resolveTmuxTarget looks up instance's live tmux session/socket the same

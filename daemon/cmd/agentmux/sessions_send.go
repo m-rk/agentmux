@@ -36,7 +36,7 @@ func runSessionsSend(args []string) {
 	from := fs.String("from", "", "optional provenance source, e.g. a task id")
 	correlation := fs.String("correlation", "", "opaque id recorded in the audit log, not in the message")
 	file := fs.String("file", "", "read the message from this file (\"-\" for stdin) instead of the argument")
-	wait := fs.Duration("wait", 0, "TUI sessions only: if the session is busy, wait up to this long for it to finish before refusing (ignored for amp resumes)")
+	wait := fs.Duration("wait", 0, "TUI sessions only: if the session is busy, or other sends are ahead of this one, wait up to this long before refusing (ignored for amp resumes)")
 	doorbell := fs.Bool("doorbell", false, "TUI sessions only (refused for amp): wake-up nudge: if the session is busy or already has an undelivered doorbell, succeed without sending")
 	midturn := fs.Bool("midturn", false, "Claude Code sessions only: if the session is mid-turn, deliver now instead of refusing as busy; the model gets the message at its next tool round. An open prompt or unsent text still refuses")
 	confirm := fs.Duration("confirm", 15*time.Second, "how long to watch for the session starting a turn")

@@ -283,6 +283,15 @@ Each phase is shippable and useful alone.
    - `-wait` polls a busy session until it finishes; without it, busy is an
      immediate refusal. Amp resumes have no separate wait: they continue
      the thread the worker already owns.
+   - Sends to one TUI session take turns, in the order they arrived, across
+     processes: the pane check and the paste are one step, under the same
+     per-session input lock that a Remote Control reconnect, a Discord
+     digest and the nightly compact take. Waiting for a turn counts against
+     `-wait`. If the session isn't mid-turn but something else is typing
+     into it, a send waits up to 15 s even when `-wait` is shorter, then
+     refuses as `busy`. `-doorbell` and `-midturn` don't queue behind sends
+     that are waiting for the turn to end. The locks go with the process
+     that holds them, so a sender that dies doesn't block the next.
    - `-doorbell` marks the send as a wake-up nudge for a session that drains
      its own queue (see [orchestrator-instance.md](../orchestrator-instance.md)).
      If the session is busy, or its input box already holds a pasted,
@@ -323,8 +332,9 @@ Each phase is shippable and useful alone.
    ```
 
    Reasons, stable: `invalid`, `not_found`, `not_local`, `dead`, `busy`
-   (retryable), `prompt` (needs a person), `draft` (someone has unsent text
-   in the input box), `unsupported`, `failed` (retryable). Readiness comes
+   (retryable), `prompt` (needs a person), `draft` (unsent text stayed in
+   the input box for a second; retryable, as it often clears by itself, and
+   each try checks again), `unsupported`, `failed` (retryable). Readiness comes
    from the pane: each TUI's busy footer, Claude's numbered choice menu or
    "Esc to cancel", opencode/kilo permission dialogs, and Claude's input
    box: only text between the ─ rules around its ❯ line counts as a draft,
