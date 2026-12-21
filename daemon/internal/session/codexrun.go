@@ -410,13 +410,15 @@ func startCodexProcessDetached(ctx context.Context, instance string, argv []stri
 	mid := runas.CurrentUserCommandContext(ctx, "sh", midArgs...)
 	mid.Env = append(cmd.Env, codexUsageHookEnv(rest)...)
 	mid.Stdin = strings.NewReader("")
-	// A new session puts the launcher and codex out of the caller's process
-	// group, so an agent's shell tool or timed-out command cannot kill a run.
-	detachSession(mid)
-	if err := mid.Start(); err != nil {
+	// Start in a new session (so an agent's shell tool or timed-out command
+	// cannot kill the run by process group) and, on Linux, in a transient
+	// scope named for the instance so a sender service restart cannot
+	// cgroup-kill it either (AMUX-163).
+	proc, err := startRunProcess(ctx, instance, mid)
+	if err != nil {
 		return nil, "", fmt.Errorf("spawning codex run: %w", err)
 	}
-	return mid.Process, runID, nil
+	return proc, runID, nil
 }
 
 type codexEvent struct {

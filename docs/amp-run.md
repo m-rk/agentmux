@@ -21,6 +21,13 @@ url      https://ampcode.com/threads/T-11111111-1111-4111-8111-111111111111
 state    running
 ```
 
+On Linux each run starts in its own transient systemd scope named for the
+instance (`agentmux-<instance>-run-<random>.scope`) through `systemd-run
+--user --scope` (or `--system` when run as root), falling back to a plain
+detached launch where no systemd manager is reachable. A run therefore does
+not inherit the caller's cgroup: restarting the service that sent the
+message or ran the command cannot stop a run it started (AMUX-163).
+
 `state` is always `running` here: the agent was just launched (or
 relaunched for a continue). Poll `sessions status` for what happens next —
 `running`, `done`, `waiting` (with the pending question under

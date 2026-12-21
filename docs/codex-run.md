@@ -29,6 +29,12 @@ continue is the same with `resume <thread_id>` before the trailing `-`. Output
 is appended to `~/.local/state/agentmux/sessions/<instance>/codex-run-<thread>.jsonl`,
 bracketed per run by `agentmux.start` / `agentmux.exit` records.
 
+On Linux each run gets its own transient systemd scope named for the instance
+(`agentmux-<instance>-run-<random>.scope`) through `systemd-run --user --scope`
+(or `--system` when run as root), with a plain detached launch as the fallback
+where no systemd manager is reachable. The run does not inherit the sender
+service's cgroup, so restarting that service cannot stop it (AMUX-163).
+
 ## State
 
 Each `thread.started` / `agentmux.start` begins a segment. `turn.completed` is

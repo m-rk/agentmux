@@ -294,10 +294,14 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	// Empty stdin, like every other amp spawn here: with stdin open amp
 	// waits on it and fails.
 	mid.Stdin = strings.NewReader("")
-	if err := mid.Start(); err != nil {
+	// Start in a transient scope named for the instance where systemd can
+	// make one, so a restart of whichever service sent the message cannot
+	// cgroup-kill the run (AMUX-163).
+	proc, err := startRunProcess(ctx, instance, mid)
+	if err != nil {
 		return nil, fmt.Errorf("spawning amp run: %w", err)
 	}
-	return mid.Process, nil
+	return proc, nil
 }
 
 // waitAmpInit polls logPath for the stream init record and returns its
