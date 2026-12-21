@@ -53,7 +53,17 @@ type claudeLine struct {
 	Summary          string `json:"summary"`
 	CustomTitle      string `json:"customTitle"`
 	AITitle          string `json:"aiTitle"`
-	Message          struct {
+	// PromptSource says where a user-role line came from ("typed",
+	// "queued", "system"); "queued" marks a message that waited in Claude
+	// Code's input queue and was later delivered as a prompt.
+	PromptSource string `json:"promptSource"`
+	// Operation, Reason and Content belong to queue-operation records,
+	// which log input handling while a turn runs. A remove with reason
+	// absorbed_mid_turn carries a message the session took mid-turn.
+	Operation string          `json:"operation"`
+	Reason    string          `json:"reason"`
+	Content   json.RawMessage `json:"content"`
+	Message   struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 		Model   string          `json:"model"`
@@ -336,6 +346,18 @@ func claudeCommandRecord(text string) bool {
 // background task notification; it is kept, as a system message.
 func claudeHarnessNote(text string) bool {
 	return strings.HasPrefix(text, "<task-notification>")
+}
+
+// claudeOtherSessionMessage reports a message sent by another Claude session
+// (a cross-session relay or a subagent hand-back). It is never the person at
+// this session, so read leaves it out instead of showing it as their input.
+func claudeOtherSessionMessage(text string) bool {
+	for _, p := range []string{"<cross-session-message", "<agent-message", "[Cross-session "} {
+		if strings.HasPrefix(text, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaudeModel is the model the newest Claude session of src's workdir last

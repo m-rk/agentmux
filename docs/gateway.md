@@ -102,6 +102,12 @@ very long run of tool calls with no prompt between needs a bigger window.
 Its `older` cursor looks like `@<offset>.<n>`; a plain-number cursor from an
 older agentmux still works, by parsing the whole file.
 
+A Claude Code message the session took mid-turn is returned as a user
+message where Claude absorbed it, even though the transcript logs it as a
+`queue-operation` removal rather than a user record. A message also recorded
+as a queued user prompt is returned once. Messages another Claude session
+sent (cross-session relays and subagent hand-backs) stay out, as before.
+
 Image data (pasted screenshots, images a tool returned) is never included.
 It is cut out of each line before parsing, without being decoded, and the
 message instead lists it under `images`:

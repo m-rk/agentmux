@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -62,6 +63,15 @@ func (claudeKey) cursorOf(off int64, idx int) string { return claudeKey{off, idx
 // of the newest page doesn't walk the whole file.
 var claudeLinesParsed atomic.Int64
 
+// claudeMidTurn is a message Claude Code took mid-turn: a queue-operation
+// remove marked absorbed_mid_turn rather than a user record. It is resolved
+// after the pass so a matching queued user record doesn't produce a
+// duplicate and its file position can be merged in order.
+type claudeMidTurn struct {
+	key claudeKey
+	msg Message
+}
+
 // claudeParse turns JSONL lines into messages, in file order.
 type claudeParse struct {
 	thread  string
@@ -70,6 +80,10 @@ type claudeParse struct {
 	turn    []bool            // all[i] is a person's prompt, which starts a turn
 	byMsgID map[string]int    // assistant message.id -> index in all
 	toolIDs map[string]string // tool_use id -> tool name
+	// queued holds the text of user records marked promptSource queued;
+	// midTurn holds absorbed mid-turn messages until finish merges them.
+	queued  []string
+	midTurn []claudeMidTurn
 }
 
 func newClaudeParse(thread string) *claudeParse {
@@ -144,12 +158,81 @@ func (p *claudeParse) line(off int64, b []byte) {
 			if l.IsCompactSummary || claudeHarnessNote(text) {
 				role = RoleSystem
 			}
-			p.add(k, role == RoleUser && !hasResult, Message{ID: l.UUID, Thread: p.thread, Role: role, Time: ts, Text: CleanText(text), Images: top, Untrusted: true})
+			clean := CleanText(text)
+			p.add(k, role == RoleUser && !hasResult, Message{ID: l.UUID, Thread: p.thread, Role: role, Time: ts, Text: clean, Images: top, Untrusted: true})
+			if l.PromptSource == "queued" && clean != "" {
+				p.queued = append(p.queued, clean)
+			}
 		}
 	case "system":
 		if text := claudeContentString(l.Message.Content); text != "" {
 			p.add(k, false, Message{ID: l.UUID, Thread: p.thread, Role: RoleSystem, Time: ts, Text: CleanText(text), Untrusted: true})
 		}
+	case "queue-operation":
+		if l.Operation != "remove" || (l.Reason != "absorbed_mid_turn" && l.Reason != "") {
+			return
+		}
+		text := claudeContentString(l.Content)
+		if text == "" || claudeOtherSessionMessage(text) || claudeCommandRecord(text) {
+			return
+		}
+		role := RoleUser
+		if claudeHarnessNote(text) {
+			role = RoleSystem
+		}
+		p.midTurn = append(p.midTurn, claudeMidTurn{
+			key: k,
+			msg: Message{Thread: p.thread, Role: role, Time: ts, Text: CleanText(text), Untrusted: true},
+		})
+	}
+}
+
+// finish merges the absorbed mid-turn messages into the file-ordered
+// messages. A message Claude Code also recorded as a queued user prompt is
+// already there as that user record, so its mid-turn copy is dropped rather
+// than returned twice. Messages from other sessions never get this far (see
+// claudeOtherSessionMessage).
+func (p *claudeParse) finish() {
+	if len(p.midTurn) == 0 {
+		return
+	}
+	used := make([]bool, len(p.queued))
+	kept := make([]claudeMidTurn, 0, len(p.midTurn))
+	for _, m := range p.midTurn {
+		duplicate := false
+		for i, q := range p.queued {
+			if !used[i] && q == m.msg.Text {
+				used[i], duplicate = true, true
+				break
+			}
+		}
+		if !duplicate {
+			kept = append(kept, m)
+		}
+	}
+	if len(kept) == 0 {
+		return
+	}
+	type entry struct {
+		key  claudeKey
+		turn bool
+		msg  Message
+	}
+	entries := make([]entry, 0, len(p.all)+len(kept))
+	for i, m := range p.all {
+		entries = append(entries, entry{key: p.keys[i], turn: p.turn[i], msg: m})
+	}
+	for _, m := range kept {
+		entries = append(entries, entry{key: m.key, turn: false, msg: m.msg})
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].key.less(entries[j].key) })
+	p.all = p.all[:0]
+	p.keys = p.keys[:0]
+	p.turn = p.turn[:0]
+	for _, e := range entries {
+		p.all = append(p.all, e.msg)
+		p.keys = append(p.keys, e.key)
+		p.turn = append(p.turn, e.turn)
 	}
 }
 
@@ -275,7 +358,11 @@ func claudeParseFrom(ctx context.Context, f *os.File, start, size int64, thread 
 	if err != nil {
 		return nil, err
 	}
-	return p, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.finish()
+	return p, nil
 }
 
 // stripClaudeImages cuts base64 image data out of a JSONL line without
