@@ -70,7 +70,7 @@ func StopCodexRun(ctx context.Context, instance, workdir, logPath, by string) (C
 	}
 	over := func() bool { return CodexRunStateOf(logPath).State != "running" }
 	if !endRun(ctx, pids, over) {
-		if st.pid > 0 && codexRunPIDAlive(st.pid) {
+		if st.pid > 0 && runPIDAlive(st.pid) {
 			return CodexRunStateOf(logPath), true, fmt.Errorf("codex run did not exit within %s of SIGKILL", 2*runStopGrace)
 		}
 		// No launcher left to write the exit record: write it, so the run

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -238,6 +239,13 @@ func StartAmpRun(ctx context.Context, instance, envFile string, argv []string, w
 			return "", err
 		}
 		defer release()
+		// A live run holds the thread open for its whole life, not just
+		// startup: refuse busy here before spawning another amp or
+		// touching the active run log or its .done sentinel (AMUX-166).
+		if pid, live := ampRunActive(logPath); live {
+			return "", fmt.Errorf("amp thread %s is already open and active in another Amp (PID %d)", thread, pid)
+		}
+		ampClearStaleRunPID(logPath)
 	}
 	// A continue appends to the thread's existing log, which already holds
 	// earlier runs' init records. Only bytes written after this point
@@ -299,6 +307,7 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	// see only this run's outcome. A stale marker that somehow survives
 	// (e.g. an older launcher wrote it) is also ignored by ampDoneStale.
 	ampClearRunSentinel(logPath)
+	ampClearStaleRunPID(logPath)
 	// Double fork through sh: the middle child starts the agent in the
 	// background with the log as its stdout/stderr and exits at once, so
 	// the agent is reparented to init and survives this process. argv
@@ -309,7 +318,7 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	// `$(pwd)` prefix, which would double the path and write the log
 	// somewhere waitAmpInit never looks. Positional order after -c's
 	// script is: $0=bin, $1=log, $2=workdir, $3...=agent args.
-	launch := "f=\"$1\"; d=\"$2\"; shift 2; cd \"$d\" || exit 1; exec 3>>\"$f\"; s=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.start\\\",\\\"at\\\":\\\"$s\\\",\\\"pid\\\":$$}\" >&3; \"$0\" \"$@\" >&3 2>&3 & pid=$!; wait $pid; code=$?; e=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.exit\\\",\\\"at\\\":\\\"$e\\\",\\\"code\\\":$code}\" >&3; [ $code -ne 0 ] && touch \"$f.done\"; exit 0"
+	launch := "f=\"$1\"; d=\"$2\"; shift 2; cd \"$d\" || exit 1; exec 3>>\"$f\"; echo $$ > \"$f.pid\"; s=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.start\\\",\\\"at\\\":\\\"$s\\\",\\\"pid\\\":$$}\" >&3; \"$0\" \"$@\" >&3 2>&3 & pid=$!; wait $pid; code=$?; e=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.exit\\\",\\\"at\\\":\\\"$e\\\",\\\"code\\\":$code}\" >&3; [ $code -ne 0 ] && touch \"$f.done\"; rm -f \"$f.pid\"; exit 0"
 	midArgs := append([]string{"-c", launch, bin, logPath, workdir}, rest...)
 	mid := runas.CurrentUserCommandContext(ctx, "sh", midArgs...)
 	// Inherit the resolved spawn environment (notably OP_SERVICE_ACCOUNT_TOKEN
@@ -646,8 +655,14 @@ func AmpRunStateOfFile(logPath string) AmpRunState {
 	}
 	if st.State == "running" {
 		if _, serr := os.Stat(logPath + ".done"); serr == nil && !ampDoneStale(logPath) {
-			st.State, st.Reason = "failed", ampLogTail(logPath)
-		} else if waiting != nil {
+			// A live launcher's marker outranks a .done left behind by a
+			// busy attempt or another process: the active run is still
+			// working, not failed (AMUX-166).
+			if _, live := ampRunActive(logPath); !live {
+				st.State, st.Reason = "failed", ampLogTail(logPath)
+			}
+		}
+		if st.State == "running" && waiting != nil {
 			st.State, st.WaitingOn = "waiting", waiting
 		}
 	}
@@ -691,6 +706,108 @@ func AmpRunLogStalled(logPath string) bool {
 // log, which is exactly the resume case the sentinel must not shadow).
 func ampClearRunSentinel(logPath string) {
 	_ = os.Remove(logPath + ".done")
+}
+
+// ampRunPIDPath is the active-run pid marker beside logPath: the launcher
+// writes its pid there before amp starts and removes it when the run
+// ends, so a later send can tell a thread still held open from an idle
+// one without spawning another amp (AMUX-166).
+func ampRunPIDPath(logPath string) string {
+	return logPath + ".pid"
+}
+
+// ampRunPID reads the pid from logPath's active-run marker and whether
+// the marker file exists at all (present with pid 0 means unreadable or
+// mid-write).
+func ampRunPID(logPath string) (pid int, present bool) {
+	data, err := os.ReadFile(ampRunPIDPath(logPath))
+	if err != nil {
+		return 0, false
+	}
+	pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0, true
+	}
+	return pid, true
+}
+
+// ampRunActive reports whether logPath belongs to a live amp run and
+// returns that process's pid. The launcher's pid marker is the portable
+// check; only when no marker is present is a launcher started before
+// markers existed (or whose marker was lost) looked for on Linux by its
+// argv still naming logPath. A present marker with a dead pid means the
+// launcher is gone, even if an old shell is still finishing its cleanup.
+func ampRunActive(logPath string) (pid int, live bool) {
+	if markerPID, present := ampRunPID(logPath); present && markerPID > 0 {
+		return markerPID, runPIDAlive(markerPID)
+	}
+	if pid = ampLogProcessLive(logPath); pid > 0 {
+		return pid, true
+	}
+	return 0, false
+}
+
+// ampLogProcessLive scans /proc for a live amp run launcher whose argv
+// names logPath, covering runs started before pid markers were written.
+// Elsewhere /proc is absent and only the marker applies.
+func ampLogProcessLive(logPath string) int {
+	if logPath == "" {
+		return 0
+	}
+	matches, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	if err != nil {
+		return 0
+	}
+	for _, p := range matches {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		fields := strings.Split(string(data), "\x00")
+		named, ampRun := false, false
+		for i, f := range fields {
+			if f == logPath {
+				named = true
+			}
+			switch {
+			case f == "threads" && i+1 < len(fields) && fields[i+1] == "continue":
+				ampRun = true
+			case f == "-x" && i > 0:
+				ampRun = true
+			}
+		}
+		if !named || !ampRun {
+			continue
+		}
+		var pid int
+		if _, err := fmt.Sscanf(filepath.Base(filepath.Dir(p)), "%d", &pid); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
+// ampClearStaleRunPID removes an active-run marker left by a launcher
+// that died without cleaning up. A live run's marker is never removed.
+func ampClearStaleRunPID(logPath string) {
+	pid, present := ampRunPID(logPath)
+	if !present || (pid > 0 && runPIDAlive(pid)) {
+		return
+	}
+	_ = os.Remove(ampRunPIDPath(logPath))
+}
+
+// RenameAmpRunLog moves a pending run's stream log to the thread's own
+// name and carries its active-run pid marker with it, so a later send to
+// the thread sees the still-running launcher.
+func RenameAmpRunLog(oldPath, newPath string) error {
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return err
+	}
+	if err := os.Rename(ampRunPIDPath(oldPath), ampRunPIDPath(newPath)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // ampDoneStale reports whether the ".done" launch-failure sentinel at

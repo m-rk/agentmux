@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/safesend"
+	"github.com/m-rk/agentmux/daemon/internal/session"
 )
 
 // TestSendAmpActiveThreadRefused is AMUX-164's regression at the send
@@ -77,7 +78,9 @@ func TestSendAmpActiveThreadRefused(t *testing.T) {
 // own, return success and audit resumed while its own Amp process exited
 // with "already open and active". Now the second waits for the first to
 // print its init and then fails as busy: one resumed, one busy, never two
-// resumed.
+// resumed. The active run's marker also makes that refusal happen before
+// a second amp spawns, so the active log and .done marker are left alone
+// (AMUX-166).
 func TestSendAmpOverlappingContinuesOneBusy(t *testing.T) {
 	c := newSendEnv(t)
 	id := "T-88888888-8888-4888-8888-888888888888"
@@ -116,6 +119,7 @@ if mkdir "$state/active" 2>/dev/null; then
   : > "$state/first-init"
   i=0
   while [ ! -e "$state/stop" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"finished"}'
   rmdir "$state/active" 2>/dev/null || true
   exit 0
 fi
@@ -171,6 +175,18 @@ exit 1
 	if outcomes[secondSHA] != string(safesend.ReasonBusy) {
 		t.Fatalf("second audit outcome = %q, want busy, never resumed (all %+v)", outcomes[secondSHA], entries)
 	}
+	if _, err := os.Stat(filepath.Join(state, "second-started")); !os.IsNotExist(err) {
+		t.Fatalf("second sender launched a second amp process (stat err %v)", err)
+	}
+	if _, err := os.Stat(logPath + ".done"); !os.IsNotExist(err) {
+		t.Fatalf("busy refusal touched the active run's .done sentinel (stat err %v)", err)
+	}
+	if _, err := os.Stat(logPath + ".pid"); err != nil {
+		t.Fatalf("live run pid marker missing: %v", err)
+	}
+	if st := session.AmpRunStateOf(logPath); st.State != "running" {
+		t.Fatalf("active run state = %+v, want running after the busy refusal", st)
+	}
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -178,8 +194,55 @@ exit 1
 	if strings.Count(string(data), `"subtype":"init"`) != 2 {
 		t.Fatalf("log = %s, want the old init plus the first sender's init only", data)
 	}
-	if !strings.Contains(string(data), "already open and active in another Amp") {
-		t.Fatalf("log = %s, want the second process's error", data)
+	if strings.Count(string(data), `"type":"agentmux.start"`) != 1 {
+		t.Fatalf("log = %s, want only the live run's start record", data)
+	}
+	if strings.Contains(string(data), "already open and active in another Amp") {
+		t.Fatalf("log = %s, want no busy error written into the active run log", data)
+	}
+
+	// End the live run normally: it writes its result, exits 0 and removes
+	// its pid marker. Once idle, a send continues the thread again.
+	if err := os.WriteFile(filepath.Join(state, "stop"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForPathGone(t, logPath+".pid", 10*time.Second)
+	if st := session.AmpRunStateOf(logPath); st.State != "done" {
+		t.Fatalf("finished run state = %+v, want done", st)
+	}
+	third := startSender(t, Env{}, localAddr(id), "third nudge", 0)
+	res3 := third.result(t)
+	if !res3.OK || res3.Thread != id {
+		t.Fatalf("send after run ended = %+v, want resumed on %s", res3, id)
+	}
+	_, thirdSHA := safesend.Digest(prov.Compose("third nudge"))
+	entries = auditEntries(t, c.home)
+	if len(entries) != 3 {
+		t.Fatalf("audit = %+v, want three entries", entries)
+	}
+	outcomes = map[string]string{}
+	for _, e := range entries {
+		outcomes[e.SHA256] = e.Outcome
+	}
+	if outcomes[thirdSHA] != "resumed" {
+		t.Fatalf("third audit outcome = %q, want resumed (all %+v)", outcomes[thirdSHA], entries)
+	}
+	if _, err := os.Stat(logPath + ".done"); !os.IsNotExist(err) {
+		t.Fatalf("successful continues touched .done (stat err %v)", err)
+	}
+}
+
+func waitForPathGone(t *testing.T, path string, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still exists after %s", path, within)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

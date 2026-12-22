@@ -118,7 +118,12 @@ an earlier run's init record on the shared thread log does not count.
 Continues to one thread are also serialized on a lock beside its stream
 log, so when two sends start together the second waits for the first
 process to print its init and then fails `busy` instead of counting the
-first process's init as its own (AMUX-165). An explicit
+first process's init as its own (AMUX-165). A send to a thread with a run
+still live returns that busy refusal before spawning another `amp`: the
+launcher writes its pid beside the thread log for the whole life of the
+run and removes it on exit, so a busy send never writes start or exit
+records, error text, or a `.done` sentinel into the active log, and the
+live run keeps reporting running (AMUX-166). An explicit
 `sessions run -thread` continue likewise never interrupts a running
 turn on its own. There is no per-message steer flag on `amp threads
 continue -x` (and the `--stream-json-input` steer attribute does

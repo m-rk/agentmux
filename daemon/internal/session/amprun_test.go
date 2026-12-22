@@ -462,6 +462,151 @@ func TestStartAmpRunConcurrentContinuesSerialize(t *testing.T) {
 	}
 }
 
+// TestStartAmpRunRefusesLiveThreadWithoutTouchingLog is AMUX-166's
+// regression: a thread with a live run (a running segment plus a live
+// launcher pid marker) refuses a second continue as busy without spawning
+// amp, writing start/exit or error lines into the active log, or touching
+// .done; the log still reports running. Once the live run ends normally, a
+// later continue works.
+func TestStartAmpRunRefusesLiveThreadWithoutTouchingLog(t *testing.T) {
+	old := ampStartNew
+	spawns := 0
+	ampStartNew = func(_ context.Context, _, _ string, _ []string, _, path string) (*os.Process, error) {
+		spawns++
+		appendLog(t, path, `{"type":"system","subtype":"init","session_id":"T-live"}`)
+		return fakeRunProcess()
+	}
+	defer func() { ampStartNew = old }()
+
+	logPath := writeLog(t,
+		fmt.Sprintf(`{"type":"agentmux.start","at":"2026-01-01T00:00:00Z","pid":%d}`, os.Getpid()),
+		`{"type":"system","subtype":"init","session_id":"T-live"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
+	)
+	if err := os.WriteFile(ampRunPIDPath(logPath), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := StartAmpRun(context.Background(), "probe", "", []string{"threads", "continue", "T-live"}, "/w", logPath)
+	if err == nil || id != "" {
+		t.Fatalf("second continue = %q %v, want a busy failure", id, err)
+	}
+	if !strings.Contains(err.Error(), "already open and active in another Amp") {
+		t.Fatalf("busy error = %v, want Amp's active-thread wording", err)
+	}
+	if spawns != 0 {
+		t.Fatalf("spawns = %d, want no amp process launched for a live thread", spawns)
+	}
+	after, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("active log changed on busy refusal:\nbefore %s\nafter %s", before, after)
+	}
+	if _, err := os.Stat(logPath + ".done"); !os.IsNotExist(err) {
+		t.Fatalf("busy refusal touched .done (stat err %v)", err)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "running" {
+		t.Fatalf("state after busy refusal = %+v, want running", st)
+	}
+
+	// The live run ends normally: its launcher removes the pid marker and
+	// amp writes its result. A continue must work again.
+	if err := os.Remove(ampRunPIDPath(logPath)); err != nil {
+		t.Fatal(err)
+	}
+	appendLog(t, logPath, `{"type":"result","subtype":"success","is_error":false,"result":"finished"}`)
+	if st := AmpRunStateOf(logPath); st.State != "done" {
+		t.Fatalf("state after run ended = %+v, want done", st)
+	}
+	id, err = StartAmpRun(context.Background(), "probe", "", []string{"threads", "continue", "T-live"}, "/w", logPath)
+	if err != nil || id != "T-live" {
+		t.Fatalf("continue after live run ended = %q %v, want success", id, err)
+	}
+	if spawns != 1 {
+		t.Fatalf("spawns = %d, want 1 after the live run ended", spawns)
+	}
+}
+
+// TestAmpRunStateOfIgnoresDoneWhileLauncherLive covers the false failure
+// a stray .done caused on an active run: while the launcher pid marker is
+// live the run stays running even if a .done sentinel is present; once the
+// launcher is gone the sentinel decides failure again (AMUX-166).
+func TestAmpRunStateOfIgnoresDoneWhileLauncherLive(t *testing.T) {
+	logPath := writeLog(t,
+		`{"type":"system","subtype":"init","session_id":"T-live"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
+	)
+	if err := os.WriteFile(logPath+".done", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "failed" {
+		t.Fatalf("without a live launcher: %+v, want failed", st)
+	}
+	if err := os.WriteFile(ampRunPIDPath(logPath), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "running" {
+		t.Fatalf("with a live launcher: %+v, want running despite .done", st)
+	}
+	if err := os.Remove(ampRunPIDPath(logPath)); err != nil {
+		t.Fatal(err)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "failed" {
+		t.Fatalf("after the launcher ended: %+v, want failed", st)
+	}
+}
+
+// TestAmpRunClearStalePID removes a marker left by a dead launcher before
+// a continue starts, while never removing a live run's marker.
+func TestAmpRunClearStalePID(t *testing.T) {
+	logPath := writeLog(t, `{"type":"assistant"}`)
+	if err := os.WriteFile(ampRunPIDPath(logPath), []byte("2147483647\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ampClearStaleRunPID(logPath)
+	if _, err := os.Stat(ampRunPIDPath(logPath)); !os.IsNotExist(err) {
+		t.Fatalf("stale pid marker not removed (stat err %v)", err)
+	}
+	if err := os.WriteFile(ampRunPIDPath(logPath), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ampClearStaleRunPID(logPath)
+	if _, err := os.Stat(ampRunPIDPath(logPath)); err != nil {
+		t.Fatalf("live pid marker removed: %v", err)
+	}
+}
+
+// TestRenameAmpRunLogMovesPIDMarker covers a new thread's pending log
+// moving to its thread name: the active-run marker moves with it so a
+// send to the new thread sees the still-live run.
+func TestRenameAmpRunLogMovesPIDMarker(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "amp-run-pending.jsonl")
+	newPath := filepath.Join(dir, "amp-run-T-new.jsonl")
+	if err := os.WriteFile(oldPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ampRunPIDPath(oldPath), []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameAmpRunLog(oldPath, newPath); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("old log still exists (stat err %v)", err)
+	}
+	data, err := os.ReadFile(ampRunPIDPath(newPath))
+	if err != nil || strings.TrimSpace(string(data)) != "4242" {
+		t.Fatalf("moved marker = %q %v, want 4242", data, err)
+	}
+}
+
 // fakeRunProcess stands in for the detached middle child: already
 // released, so Release is a no-op. Uses the test binary itself (which
 // always exists) rather than a fixed /bin path.

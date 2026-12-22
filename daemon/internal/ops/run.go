@@ -491,7 +491,7 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		// find it — and so the background re-title watches the same
 		// file the agent appends to.
 		threadLog = session.AmpRunLogPath(src.Home, addr.Instance, id)
-		_ = os.Rename(logPath, threadLog)
+		_ = session.RenameAmpRunLog(logPath, threadLog)
 	}
 	if title != "" {
 		session.RenameAmpThread(ctx, src.AmpEnvFile, id, title)

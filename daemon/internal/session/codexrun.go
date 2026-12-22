@@ -603,7 +603,7 @@ func CodexRunStateOf(logPath string) CodexRunState {
 	// A stopped run reads stopped once it is over (its exit record, or no
 	// launcher left); until then it is still running. A turn that completed
 	// before the stop landed stays done.
-	if stop != nil && st.State != "done" && (exited || st.State == "failed" || (curPID > 0 && !codexRunPIDAlive(curPID))) {
+	if stop != nil && st.State != "done" && (exited || st.State == "failed" || (curPID > 0 && !runPIDAlive(curPID))) {
 		st.State, st.Reason, st.RateLimited = "stopped", "stopped", false
 		if stop.By != "" {
 			st.Reason = "stopped by " + stop.By
@@ -624,7 +624,7 @@ func CodexRunStateOf(logPath string) CodexRunState {
 		}
 		return st
 	}
-	if curPID > 0 && !codexRunPIDAlive(curPID) {
+	if curPID > 0 && !runPIDAlive(curPID) {
 		st.State = "failed"
 		st.Reason = "codex process exited without an exit record: " + ampLogTail(logPath)
 		return st
@@ -633,7 +633,10 @@ func CodexRunStateOf(logPath string) CodexRunState {
 	return st
 }
 
-func codexRunPIDAlive(pid int) bool {
+// runPIDAlive reports whether pid names a live process: signal 0 succeeds
+// (or is denied because the process belongs to someone else). Shared by
+// codex run state and amp's active-run pid marker.
+func runPIDAlive(pid int) bool {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return false
