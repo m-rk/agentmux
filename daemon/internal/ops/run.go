@@ -439,12 +439,10 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 	logPath := session.AmpRunLogPath(src.Home, addr.Instance, thread)
 	if thread != "" {
-		// Continuing restores the archived thread first (amp archives a
-		// thread when an `-x` run ends, and continuing an archived one
-		// refuses), and stops the stuck process behind a pending
-		// `ask_user_choice` question: in `-x` mode nothing can answer
-		// that dialog, so the run just waits, and the old process would
-		// otherwise keep holding the thread. A send-originated continue
+		// Stops the stuck process behind a pending `ask_user_choice`
+		// question: in `-x` mode nothing can answer that dialog, so the
+		// run just waits, and the old process would otherwise keep
+		// holding the thread. A send-originated continue
 		// (InterruptStalled) additionally stops a run the log says is
 		// still working yet has gone quiet past AmpRunStalledAfter —
 		// the stuck-turn case whose nudge would otherwise queue behind
@@ -452,11 +450,12 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		// explicit `sessions run -thread` continue never takes that
 		// branch: only a send may preempt a running turn. Stopping is
 		// best-effort either way — the continue proceeds regardless.
+		// StartAmpRun itself unarchives and checks for a live holder
+		// under the thread lock, after this preempt.
 		st := session.AmpRunStateOf(logPath)
 		if st.State == "waiting" || (req.InterruptStalled && st.State == "running" && session.AmpRunLogStalled(logPath)) {
 			session.StopAmpRun(ctx, thread, workdir)
 		}
-		session.UnarchiveAmpThread(ctx, src.AmpEnvFile, thread)
 	}
 	id, err := session.StartAmpRun(ctx, addr.Instance, src.AmpEnvFile, session.AmpRunArgs(text, mode, thread, title, labels), workdir, logPath)
 	if err != nil {

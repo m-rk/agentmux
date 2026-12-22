@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,6 +34,20 @@ func writeLog(t *testing.T, lines ...string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// stubAmpUnarchive swaps the unarchive hook for tests that call
+// StartAmpRun directly with a continue argv, so no real amp CLI runs, and
+// returns the thread ids it was asked to unarchive.
+func stubAmpUnarchive(t *testing.T) *[]string {
+	t.Helper()
+	var calls []string
+	old := unarchiveAmpThread
+	unarchiveAmpThread = func(_ context.Context, _, threadID string) {
+		calls = append(calls, threadID)
+	}
+	t.Cleanup(func() { unarchiveAmpThread = old })
+	return &calls
 }
 
 // TestAmpRunArgs covers the argv shape: flags before -x with the prompt
@@ -329,6 +344,7 @@ func TestStartAmpRunFailedLaunch(t *testing.T) {
 // and the new continue prints Amp's active-process error and exits 1. The
 // old init must not count as this run starting.
 func TestStartAmpRunContinueIgnoresEarlierInitOnFailure(t *testing.T) {
+	stubAmpUnarchive(t)
 	old := ampStartNew
 	ampStartNew = func(_ context.Context, _, _ string, argv []string, _, logPath string) (*os.Process, error) {
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -367,6 +383,7 @@ func TestStartAmpRunContinueIgnoresEarlierInitOnFailure(t *testing.T) {
 // process's init as its own success. The second must instead wait for the
 // first init, launch while the thread is still held open, and fail.
 func TestStartAmpRunConcurrentContinuesSerialize(t *testing.T) {
+	stubAmpUnarchive(t)
 	logPath := writeLog(t,
 		`{"type":"system","subtype":"init","session_id":"T-old"}`,
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
@@ -469,6 +486,7 @@ func TestStartAmpRunConcurrentContinuesSerialize(t *testing.T) {
 // .done; the log still reports running. Once the live run ends normally, a
 // later continue works.
 func TestStartAmpRunRefusesLiveThreadWithoutTouchingLog(t *testing.T) {
+	unarchived := stubAmpUnarchive(t)
 	old := ampStartNew
 	spawns := 0
 	ampStartNew = func(_ context.Context, _, _ string, _ []string, _, path string) (*os.Process, error) {
@@ -501,6 +519,9 @@ func TestStartAmpRunRefusesLiveThreadWithoutTouchingLog(t *testing.T) {
 	if spawns != 0 {
 		t.Fatalf("spawns = %d, want no amp process launched for a live thread", spawns)
 	}
+	if len(*unarchived) != 0 {
+		t.Fatalf("busy refusal unarchived the thread: %q", *unarchived)
+	}
 	after, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -530,6 +551,83 @@ func TestStartAmpRunRefusesLiveThreadWithoutTouchingLog(t *testing.T) {
 	}
 	if spawns != 1 {
 		t.Fatalf("spawns = %d, want 1 after the live run ended", spawns)
+	}
+}
+
+// TestStartAmpRunTakesOverIdleLiveThread is AMUX-167's session-level
+// regression: a thread whose run segment has finished (done) is still held
+// open by a live amp process. A continue must stop that lingering holder,
+// wait for it to exit, unarchive and launch its own process instead of
+// refusing busy forever. A holder whose segment is still running stays
+// refused by TestStartAmpRunRefusesLiveThreadWithoutTouchingLog above.
+func TestStartAmpRunTakesOverIdleLiveThread(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("no /proc (non-Linux)")
+	}
+	unarchived := stubAmpUnarchive(t)
+	workdir := t.TempDir()
+	logPath := writeLog(t,
+		`{"type":"system","subtype":"init","session_id":"T-idle"}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"finished"}`,
+	)
+	holder := exec.Command("bash", "-c", "while true; do sleep 0.05; done", "amp", "threads", "continue", "T-idle")
+	holder.Dir = workdir
+	if err := holder.Start(); err != nil {
+		t.Fatalf("starting live holder: %v", err)
+	}
+	holderExited := make(chan struct{})
+	go func() { _ = holder.Wait(); close(holderExited) }()
+	t.Cleanup(func() {
+		select {
+		case <-holderExited:
+			return
+		default:
+		}
+		_ = holder.Process.Kill()
+		select {
+		case <-holderExited:
+		case <-time.After(time.Second):
+		}
+	})
+	if err := os.WriteFile(ampRunPIDPath(logPath), []byte(fmt.Sprintf("%d\n", holder.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "done" {
+		t.Fatalf("holder log state = %+v, want done", st)
+	}
+
+	spawned := 0
+	old := ampStartNew
+	ampStartNew = func(_ context.Context, _, _ string, _ []string, _, path string) (*os.Process, error) {
+		spawned++
+		appendLog(t, path, `{"type":"system","subtype":"init","session_id":"T-idle"}`)
+		return fakeRunProcess()
+	}
+	t.Cleanup(func() { ampStartNew = old })
+
+	id, err := StartAmpRun(context.Background(), "probe", "", []string{"threads", "continue", "T-idle"}, workdir, logPath)
+	if err != nil || id != "T-idle" {
+		t.Fatalf("continue after idle holder = %q %v, want success on T-idle", id, err)
+	}
+	if spawned != 1 {
+		t.Fatalf("spawns = %d, want 1 fresh continue", spawned)
+	}
+	select {
+	case <-holderExited:
+		if holder.ProcessState == nil || holder.ProcessState.Success() {
+			t.Fatal("old holder exited cleanly, want it stopped")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("old holder still alive after handoff")
+	}
+	if _, err := os.Stat(ampRunPIDPath(logPath)); !os.IsNotExist(err) {
+		t.Fatalf("stale pid marker survived handoff (stat err %v)", err)
+	}
+	if len(*unarchived) != 1 || (*unarchived)[0] != "T-idle" {
+		t.Fatalf("unarchive calls = %q, want T-idle once", *unarchived)
+	}
+	if st := AmpRunStateOf(logPath); st.State != "running" {
+		t.Fatalf("state after handoff = %+v, want running", st)
 	}
 }
 

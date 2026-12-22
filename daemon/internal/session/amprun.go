@@ -240,12 +240,27 @@ func StartAmpRun(ctx context.Context, instance, envFile string, argv []string, w
 		}
 		defer release()
 		// A live run holds the thread open for its whole life, not just
-		// startup: refuse busy here before spawning another amp or
+		// startup: a continue while that segment is still running or
+		// waiting is refused busy here, before spawning another amp or
 		// touching the active run log or its .done sentinel (AMUX-166).
 		if pid, live := ampRunActive(logPath); live {
-			return "", fmt.Errorf("amp thread %s is already open and active in another Amp (PID %d)", thread, pid)
+			if !ampRunIdle(logPath) {
+				return "", fmt.Errorf("amp thread %s is already open and active in another Amp (PID %d)", thread, pid)
+			}
+			// The live process still holds Amp's thread lock, but its run
+			// segment is over (done, failed or stopped): it is only
+			// lingering, so stop it and wait for it to exit rather than
+			// refusing every send as busy forever (AMUX-167).
+			stopAmpRun(ctx, thread, workdir)
+			if !waitAmpRunGone(ctx, logPath, ampHandoffWait) {
+				return "", fmt.Errorf("amp thread %s is already open and active in another Amp (PID %d)", thread, pid)
+			}
 		}
 		ampClearStaleRunPID(logPath)
+		// Continuing an archived thread refuses in amp, so restore it
+		// before spawning. This runs after the busy check so a refused
+		// continue leaves the live thread untouched (AMUX-166).
+		unarchiveAmpThread(ctx, envFile, thread)
 	}
 	// A continue appends to the thread's existing log, which already holds
 	// earlier runs' init records. Only bytes written after this point
@@ -699,6 +714,41 @@ func AmpRunLogStalled(logPath string) bool {
 	return true
 }
 
+// ampRunIdle reports whether the stream log's current segment has ended
+// (done, failed or stopped), so a live process still holding the thread is
+// only lingering after its turn rather than running one. A missing log, or
+// a running or waiting segment, is not idle.
+func ampRunIdle(logPath string) bool {
+	switch AmpRunStateOf(logPath).State {
+	case "done", "failed", "stopped":
+		return true
+	}
+	return false
+}
+
+// ampHandoffWait bounds how long a continue waits for a stopped idle
+// holder to disappear before refusing busy again (AMUX-167).
+const ampHandoffWait = 2 * time.Second
+
+// waitAmpRunGone polls until logPath no longer belongs to a live run, the
+// handoff deadline passes, or ctx ends. It reports whether the run is gone.
+func waitAmpRunGone(ctx context.Context, logPath string, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for {
+		if _, live := ampRunActive(logPath); !live {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 // ampClearRunSentinel drops a leftover ".done" launch-failure sentinel
 // before a new run appends to the log, so the fresh segment never
 // inherits an earlier segment's failure. Called by the launcher on every
@@ -1090,24 +1140,21 @@ func AmpSwapSpawnForTest(threadID string, spawnLog []byte, checkErr error) (rest
 	}, fake
 }
 
-// UnarchiveAmpThread restores an archived thread so it can be continued:
+// unarchiveAmpThread restores an archived thread so it can be continued:
 // amp archives a thread when an `-x` run ends, and continuing an archived
 // thread refuses with "This thread is archived and cannot be continued".
 // It runs `amp threads archive --unarchive <id>` the way the transcript
 // reader runs amp (empty stdin, through the instance's op env-file when
 // one exists). Unarchiving an active thread succeeds (confirmed live
 // 2026-10-05), so this is safe before every continue — no need to detect
-// the archived state first.
+// the archived state first. StartAmpRun calls it under the thread lock
+// after the busy check, so a refused continue never runs it.
 //
 // Why not `amp threads list --include-archived` to detect it: the list
 // only shows archived threads with that flag and costs an extra call on
 // every continue for a state that unarchiving fixes unconditionally.
-func UnarchiveAmpThread(ctx context.Context, envFile, threadID string) {
-	unarchiveAmpThread(ctx, envFile, threadID)
-}
-
-// unarchiveAmpThread is the unarchive var: production calls it through
-// UnarchiveAmpThread, tests swap it through AmpSwapForTest.
+//
+// It is a var so tests swap it through AmpSwapForTest.
 var unarchiveAmpThread = unarchiveAmpThreadImpl
 
 func unarchiveAmpThreadImpl(ctx context.Context, envFile, threadID string) {
@@ -1139,7 +1186,7 @@ func StopAmpRun(ctx context.Context, threadID, workdir string) {
 // tests swap it through AmpSwapForTest.
 var stopAmpRun = stopAmpRunImpl
 
-func stopAmpRunImpl(_ context.Context, threadID, workdir string) {
+func stopAmpRunImpl(ctx context.Context, threadID, workdir string) {
 	if threadID == "" {
 		return
 	}
@@ -1147,6 +1194,7 @@ func stopAmpRunImpl(_ context.Context, threadID, workdir string) {
 	if err != nil {
 		return
 	}
+	var killed []int
 	for _, p := range matches {
 		if !ampRunCmdlineMatch(p, threadID, workdir) {
 			continue
@@ -1157,6 +1205,41 @@ func stopAmpRunImpl(_ context.Context, threadID, workdir string) {
 		}
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Kill()
+			killed = append(killed, pid)
+		}
+	}
+	// Wait briefly for the killed processes to exit so a caller that
+	// immediately continues or hands off the thread cannot race a still
+	// live holder or its zombie pid marker (AMUX-167).
+	waitPidsDead(ctx, killed, ampStopWait)
+}
+
+// ampStopWait bounds how long StopAmpRun waits for killed processes to
+// disappear before returning.
+const ampStopWait = 5 * time.Second
+
+// waitPidsDead polls until none of pids is alive, within elapses, or ctx
+// ends. Zombies count as dead (see runPIDAlive).
+func waitPidsDead(ctx context.Context, pids []int, within time.Duration) {
+	if len(pids) == 0 {
+		return
+	}
+	deadline := time.Now().Add(within)
+	for {
+		alive := false
+		for _, pid := range pids {
+			if runPIDAlive(pid) {
+				alive = true
+				break
+			}
+		}
+		if !alive || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
 }

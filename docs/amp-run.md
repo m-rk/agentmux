@@ -123,14 +123,21 @@ still live returns that busy refusal before spawning another `amp`: the
 launcher writes its pid beside the thread log for the whole life of the
 run and removes it on exit, so a busy send never writes start or exit
 records, error text, or a `.done` sentinel into the active log, and the
-live run keeps reporting running (AMUX-166). An explicit
-`sessions run -thread` continue likewise never interrupts a running
-turn on its own. There is no per-message steer flag on `amp threads
-continue -x` (and the `--stream-json-input` steer attribute does
-not fit the detached `-x` spawn shape), so the preempt is an abort plus
-a new turn, not amp's cooperative steer — the right tradeoff for a stuck
-worker, the wrong one for a healthy turn, which is why the staleness
-gate decides.
+live run keeps reporting running (AMUX-166). A busy refusal also skips
+the unarchive call, so it never touches the live thread at all. When a
+live process still holds the thread open after its run segment has ended
+(the log reads `done`, `failed` or `stopped`) — for example a
+long-lived `amp threads continue` left over from an earlier run — the
+continue stops that lingering holder, waits for it to exit, and then
+launches its own process instead of staying `busy` forever (AMUX-167).
+A live segment that is still `running` or `waiting` keeps the busy
+refusal until it ends. An explicit `sessions run -thread` continue
+likewise never interrupts a running turn on its own. There is no
+per-message steer flag on `amp threads continue -x` (and the
+`--stream-json-input` steer attribute does not fit the detached `-x`
+spawn shape), so the preempt is an abort plus a new turn, not amp's
+cooperative steer — the right tradeoff for a stuck worker, the wrong
+one for a healthy turn, which is why the staleness gate decides.
 
 ## Waiting on a question
 

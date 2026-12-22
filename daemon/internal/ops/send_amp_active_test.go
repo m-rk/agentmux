@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -229,6 +230,157 @@ exit 1
 	}
 	if _, err := os.Stat(logPath + ".done"); !os.IsNotExist(err) {
 		t.Fatalf("successful continues touched .done (stat err %v)", err)
+	}
+}
+
+// TestSendAmpTakesOverIdleLiveThread is AMUX-167's send-path regression:
+// a live amp process holding the thread open while its run segment is
+// still working refuses a send as busy and is left alone (AMUX-166). Once
+// its turn ends (the run log reads done) the live holder must not keep the
+// thread busy forever: the held retry stops the lingering holder, launches
+// a fresh continue that prints its own init, and audits resumed; a later
+// send after that run ends goes normally too.
+func TestSendAmpTakesOverIdleLiveThread(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("no /proc (non-Linux)")
+	}
+	c := newSendEnv(t)
+	id := "T-77777777-7777-4777-8777-777777777777"
+	workdir := filepath.Join(filepath.Dir(c.home), "work")
+	dir := filepath.Join(c.home, ".local", "state", "agentmux", "sessions", "probe")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "amp-run-"+id+".jsonl")
+	earlier := `{"type":"system","subtype":"init","session_id":"` + id + `"}` + "\n" +
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(c.home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(filepath.Dir(c.home), "amp-state")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const script = `#!/bin/sh
+state="@STATE@"
+id="@ID@"
+for a in "$@"; do
+  if [ "$a" = "--unarchive" ]; then
+    echo "unarchive" >> "$state/calls"
+    exit 0
+  fi
+done
+echo "continue" >> "$state/calls"
+printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\"}"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+exit 0
+`
+	fakeAmp := strings.NewReplacer("@STATE@", state, "@ID@", id).Replace(script)
+	if err := os.WriteFile(filepath.Join(bin, "amp"), []byte(fakeAmp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A live process holding the thread open in the pre-pid-marker shape
+	// the bug was seen with: its argv names the run log and the continue
+	// command, and its cwd is the instance workdir.
+	holder := exec.Command("bash", "-c", "while true; do sleep 0.05; done",
+		"amp", logPath, workdir, "threads", "continue", id, "-x", "earlier")
+	holder.Dir = workdir
+	if err := holder.Start(); err != nil {
+		t.Fatalf("starting live holder: %v", err)
+	}
+	holderExited := make(chan struct{})
+	go func() { _ = holder.Wait(); close(holderExited) }()
+	t.Cleanup(func() {
+		select {
+		case <-holderExited:
+			return
+		default:
+		}
+		_ = holder.Process.Kill()
+		select {
+		case <-holderExited:
+		case <-time.After(time.Second):
+		}
+	})
+
+	// While the holder's segment is still running, a send is refused busy
+	// and must not stop the holder or invoke amp at all.
+	res := Env{}.Send(context.Background(), sendReq(localAddr(id), "first nudge"))
+	if res.OK || res.Reason != safesend.ReasonBusy {
+		t.Fatalf("send while live run works = %+v, want busy", res)
+	}
+	if _, err := os.Stat(filepath.Join(state, "calls")); !os.IsNotExist(err) {
+		t.Fatalf("busy send invoked amp (stat err %v)", err)
+	}
+	select {
+	case <-holderExited:
+		t.Fatal("busy send stopped the working live holder")
+	default:
+	}
+	entries := auditEntries(t, c.home)
+	if len(entries) != 1 || entries[0].Outcome != "busy" {
+		t.Fatalf("audit after busy send = %+v, want one busy outcome", entries)
+	}
+
+	// The turn ends: result success lands in the log while the live
+	// process still holds the thread lock. The held retry now takes over.
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"result","subtype":"success","is_error":false,"result":"finished"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st := session.AmpRunStateOf(logPath); st.State != "done" {
+		t.Fatalf("log state after result = %+v, want done", st)
+	}
+
+	res = Env{}.Send(context.Background(), sendReq(localAddr(id), "held retry"))
+	if !res.OK || res.Thread != id || !res.Confirmed {
+		t.Fatalf("retry after turn ended = %+v, want resumed on %s", res, id)
+	}
+	select {
+	case <-holderExited:
+		if holder.ProcessState == nil || holder.ProcessState.Success() {
+			t.Fatal("old holder exited cleanly, want it stopped")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("old holder still alive after the retry")
+	}
+	calls, err := os.ReadFile(filepath.Join(state, "calls"))
+	if err != nil {
+		t.Fatalf("reading amp calls: %v", err)
+	}
+	if got := strings.TrimSpace(string(calls)); got != "unarchive\ncontinue" {
+		t.Fatalf("amp calls = %q, want unarchive then one continue", got)
+	}
+	entries = auditEntries(t, c.home)
+	if len(entries) != 2 || entries[0].Outcome != "busy" || entries[1].Outcome != "resumed" {
+		t.Fatalf("audit after retry = %+v, want busy then resumed", entries)
+	}
+
+	// The fresh run ends normally; a later send continues the thread
+	// without any handoff or busy refusal.
+	waitForPathGone(t, logPath+".pid", 10*time.Second)
+	if st := session.AmpRunStateOf(logPath); st.State != "done" {
+		t.Fatalf("fresh run state after exit = %+v, want done", st)
+	}
+	res = Env{}.Send(context.Background(), sendReq(localAddr(id), "after run"))
+	if !res.OK || res.Thread != id {
+		t.Fatalf("send after fresh run ended = %+v, want resumed on %s", res, id)
+	}
+	waitForPathGone(t, logPath+".pid", 10*time.Second)
+	entries = auditEntries(t, c.home)
+	if len(entries) != 3 || entries[2].Outcome != "resumed" {
+		t.Fatalf("audit after third send = %+v, want resumed", entries)
 	}
 }
 

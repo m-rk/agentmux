@@ -634,15 +634,36 @@ func CodexRunStateOf(logPath string) CodexRunState {
 }
 
 // runPIDAlive reports whether pid names a live process: signal 0 succeeds
-// (or is denied because the process belongs to someone else). Shared by
-// codex run state and amp's active-run pid marker.
+// (or is denied because the process belongs to someone else) and it is
+// not a zombie. Shared by codex run state and amp's active-run pid marker.
 func runPIDAlive(pid int) bool {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return false
 	}
 	err = proc.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, os.ErrPermission)
+	if err != nil && !errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	return !procZombie(pid)
+}
+
+// procZombie reports whether pid is a zombie (or dead) per Linux /proc:
+// signal 0 still succeeds for a zombie waiting to be reaped, so checks
+// watching a killed process must consult its state. Without /proc, or when
+// the state is unreadable, it returns false.
+func procZombie(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	s := string(data)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return false
+	}
+	fields := strings.Fields(s[i+1:])
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
 }
 
 // codexErrorReason flattens codex's error message, usually a JSON string
