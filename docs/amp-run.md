@@ -114,10 +114,14 @@ live Amp process holds the thread open ("This thread is already open and
 active in another Amp"), and the send now returns that refusal as a
 `busy` failure rather than a false `resumed` (AMUX-164). A continue only
 counts as started when the new run segment prints its own init record;
-an earlier run's init record on the shared thread log does not count. An
-explicit `sessions run -thread` continue likewise never interrupts a
-running turn on its own. There is no per-message steer flag on `amp
-threads continue -x` (and the `--stream-json-input` steer attribute does
+an earlier run's init record on the shared thread log does not count.
+Continues to one thread are also serialized on a lock beside its stream
+log, so when two sends start together the second waits for the first
+process to print its init and then fails `busy` instead of counting the
+first process's init as its own (AMUX-165). An explicit
+`sessions run -thread` continue likewise never interrupts a running
+turn on its own. There is no per-message steer flag on `amp threads
+continue -x` (and the `--stream-json-input` steer attribute does
 not fit the detached `-x` spawn shape), so the preempt is an abort plus
 a new turn, not amp's cooperative steer — the right tradeoff for a stuck
 worker, the wrong one for a healthy turn, which is why the staleness

@@ -227,6 +227,18 @@ var ampStartNew = startAmpProcessDetached
 // that don't know it pass "" and inherit whatever the ambient process
 // already carries.
 func StartAmpRun(ctx context.Context, instance, envFile string, argv []string, workdir, logPath string) (string, error) {
+	// Continues to one thread serialize on a lock beside its log: a second
+	// continue waits for the first launched process to print its init (or
+	// exit) before capturing its own offset and spawning. Without that, a
+	// concurrent continue could capture an offset before the first's init
+	// landed and then count the first process's init as its own (AMUX-165).
+	if thread := ampContinueThread(argv); thread != "" {
+		release, err := lockAmpThread(ctx, thread, logPath)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+	}
 	// A continue appends to the thread's existing log, which already holds
 	// earlier runs' init records. Only bytes written after this point
 	// belong to the run being started.

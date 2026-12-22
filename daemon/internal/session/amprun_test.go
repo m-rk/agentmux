@@ -3,9 +3,11 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -258,17 +260,21 @@ func TestScanAmpInit(t *testing.T) {
 
 func appendLog(t *testing.T, path string, lines ...string) {
 	t.Helper()
+	if err := appendLogLines(path, lines...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendLogLines(path string, lines ...string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
 		_ = f.Close()
-		t.Fatal(err)
+		return err
 	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	return f.Close()
 }
 
 // TestStartAmpRunReturnsOnInit fakes the spawn: the "child" writes an init
@@ -351,6 +357,108 @@ func TestStartAmpRunContinueIgnoresEarlierInitOnFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "already open and active in another Amp") {
 		t.Fatalf("error = %v, want Amp's active-process message", err)
+	}
+}
+
+// TestStartAmpRunConcurrentContinuesSerialize is AMUX-165's regression:
+// two continues to one thread start together. The first process has not
+// printed its init yet when the second is launched; without serialization
+// the second captures its log offset before that init and counts the first
+// process's init as its own success. The second must instead wait for the
+// first init, launch while the thread is still held open, and fail.
+func TestStartAmpRunConcurrentContinuesSerialize(t *testing.T) {
+	logPath := writeLog(t,
+		`{"type":"system","subtype":"init","session_id":"T-old"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
+	)
+	firstSpawned := make(chan struct{})
+	releaseInit := make(chan struct{})
+	initWritten := make(chan struct{})
+	var mu sync.Mutex
+	spawns := 0
+	old := ampStartNew
+	ampStartNew = func(_ context.Context, _, _ string, argv []string, _, path string) (*os.Process, error) {
+		if len(argv) < 3 || argv[0] != "threads" || argv[1] != "continue" || argv[2] != "T-old" {
+			return nil, fmt.Errorf("unexpected argv %q", argv)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		spawns++
+		n := spawns
+		mu.Unlock()
+		if n == 1 {
+			if err := appendLogLines(path, `{"type":"agentmux.start","at":"2026-01-01T00:00:00Z","pid":4242}`); err != nil {
+				t.Errorf("append first start: %v", err)
+			}
+			close(firstSpawned)
+			go func() {
+				<-releaseInit
+				if err := appendLogLines(path,
+					`{"type":"system","subtype":"init","session_id":"T-old"}`,
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
+				); err != nil {
+					t.Errorf("append first init: %v", err)
+				}
+				close(initWritten)
+			}()
+			return fakeRunProcess()
+		}
+		go func() {
+			// The second process starts while the thread is open, then
+			// exits 1 with Amp's active-process error after the first init.
+			<-initWritten
+			if err := appendLogLines(path,
+				`Error: This thread is already open and active in another Amp (PID 4242).`,
+				`Send the message from that Amp, or quit it and retry.`,
+				`{"type":"agentmux.exit","at":"2026-01-01T00:00:01Z","code":1}`,
+			); err != nil {
+				t.Errorf("append second error: %v", err)
+			}
+			if err := os.WriteFile(path+".done", nil, 0o600); err != nil {
+				t.Errorf("write done: %v", err)
+			}
+		}()
+		return fakeRunProcess()
+	}
+	defer func() { ampStartNew = old }()
+
+	type result struct {
+		id  string
+		err error
+	}
+	firstCh := make(chan result, 1)
+	secondCh := make(chan result, 1)
+	run := func(dst chan<- result) {
+		id, err := StartAmpRun(context.Background(), "probe", "", []string{"threads", "continue", "T-old"}, "/w", logPath)
+		dst <- result{id, err}
+	}
+	go run(firstCh)
+	<-firstSpawned
+	go run(secondCh)
+	// With serialization the second continue is still waiting on the
+	// thread lock here; without it the second spawn has already run and
+	// captured its offset before the first init.
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	beforeInit := spawns
+	mu.Unlock()
+	close(releaseInit)
+
+	first := <-firstCh
+	second := <-secondCh
+	if first.err != nil || first.id != "T-old" {
+		t.Fatalf("first continue = %q %v, want success on T-old", first.id, first.err)
+	}
+	if second.err == nil || second.id != "" {
+		t.Fatalf("second continue = %q %v, want failure, not the first process's init", second.id, second.err)
+	}
+	if !strings.Contains(second.err.Error(), "already open and active in another Amp") {
+		t.Fatalf("second error = %v, want Amp's active-process message", second.err)
+	}
+	if beforeInit != 1 {
+		t.Fatalf("spawns before first init = %d, want 1: the second continue must wait for the first init", beforeInit)
 	}
 }
 
