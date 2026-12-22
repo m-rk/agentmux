@@ -216,21 +216,58 @@ func TestScanAmpInit(t *testing.T) {
 		`not json at all`,
 		`{"type":"system","subtype":"init","session_id":"T-abc"}`,
 	)
-	if id, done, err := scanAmpInit(p); err != nil || done || id != "T-abc" {
+	if id, done, err := scanAmpInit(p, 0); err != nil || done || id != "T-abc" {
 		t.Fatalf("init: %q %v %v", id, done, err)
 	}
 	pending := writeLog(t, `{"type":"assistant"}`)
-	if id, done, err := scanAmpInit(pending); err != nil || done || id != "" {
+	if id, done, err := scanAmpInit(pending, 0); err != nil || done || id != "" {
 		t.Fatalf("pending: %q %v %v", id, done, err)
 	}
 	if _, err := os.Create(pending + ".done"); err != nil {
 		t.Fatal(err)
 	}
-	if id, done, err := scanAmpInit(pending); err != nil || !done || id != "" {
+	if id, done, err := scanAmpInit(pending, 0); err != nil || !done || id != "" {
 		t.Fatalf("failed: %q %v %v", id, done, err)
 	}
-	if id, done, err := scanAmpInit(filepath.Join(t.TempDir(), "missing.jsonl")); err != nil || done || id != "" {
+	if id, done, err := scanAmpInit(filepath.Join(t.TempDir(), "missing.jsonl"), 0); err != nil || done || id != "" {
 		t.Fatalf("missing: %q %v %v", id, done, err)
+	}
+	// A continued thread's old init record is before the new run's
+	// offset and does not count; the new segment's own init does.
+	old := writeLog(t, `{"type":"system","subtype":"init","session_id":"T-old"}`)
+	from := ampLogSize(old)
+	appendLog(t, old,
+		`{"type":"agentmux.start","at":"2026-01-01T00:00:00Z"}`,
+		`Error: This thread is already open and active in another Amp (PID 4242).`,
+		`{"type":"agentmux.exit","at":"2026-01-01T00:00:01Z","code":1}`,
+	)
+	if id, done, err := scanAmpInit(old, from); err != nil || done || id != "" {
+		t.Fatalf("failed continue: %q %v %v", id, done, err)
+	}
+	if _, err := os.Create(old + ".done"); err != nil {
+		t.Fatal(err)
+	}
+	if id, done, err := scanAmpInit(old, from); err != nil || !done || id != "" {
+		t.Fatalf("failed continue done: %q %v %v", id, done, err)
+	}
+	appendLog(t, old, `{"type":"system","subtype":"init","session_id":"T-new"}`)
+	if id, done, err := scanAmpInit(old, from); err != nil || done || id != "T-new" {
+		t.Fatalf("new init: %q %v %v", id, done, err)
+	}
+}
+
+func appendLog(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -278,6 +315,42 @@ func TestStartAmpRunFailedLaunch(t *testing.T) {
 	_, err := StartAmpRun(context.Background(), "", "", []string{"-x"}, "/w", filepath.Join(t.TempDir(), "run.jsonl"))
 	if err == nil || !strings.Contains(err.Error(), "Unexpected error") {
 		t.Fatalf("failed launch: %v", err)
+	}
+}
+
+// TestStartAmpRunContinueIgnoresEarlierInitOnFailure is AMUX-164's
+// regression: the thread log already holds an earlier run's init record,
+// and the new continue prints Amp's active-process error and exits 1. The
+// old init must not count as this run starting.
+func TestStartAmpRunContinueIgnoresEarlierInitOnFailure(t *testing.T) {
+	old := ampStartNew
+	ampStartNew = func(_ context.Context, _, _ string, argv []string, _, logPath string) (*os.Process, error) {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		appendLog(t, logPath,
+			`{"type":"agentmux.start","at":"2026-01-01T00:00:00Z","pid":4242}`,
+			`Error: This thread is already open and active in another Amp (PID 4242).`,
+			`Send the message from that Amp, or quit it and retry.`,
+			`{"type":"agentmux.exit","at":"2026-01-01T00:00:01Z","code":1}`,
+		)
+		if err := os.WriteFile(logPath+".done", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return fakeRunProcess()
+	}
+	defer func() { ampStartNew = old }()
+
+	logPath := writeLog(t,
+		`{"type":"system","subtype":"init","session_id":"T-old"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}`,
+	)
+	id, err := StartAmpRun(context.Background(), "probe", "", []string{"threads", "continue", "T-old"}, "/w", logPath)
+	if err == nil || id != "" {
+		t.Fatalf("continue = %q %v, want failure, not the old init", id, err)
+	}
+	if !strings.Contains(err.Error(), "already open and active in another Amp") {
+		t.Fatalf("error = %v, want Amp's active-process message", err)
 	}
 }
 

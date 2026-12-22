@@ -109,8 +109,13 @@ thread's run is still working yet its stream log has gone quiet for ten
 minutes, the stuck local run child is stopped before the continue
 spawns, so the nudge starts a fresh turn instead of queuing behind one
 that never ends under a queue-default amp setting (AMUX-46). A healthy
-running turn is never preempted — the nudge queues behind it as usual —
-and an explicit `sessions run -thread` continue never interrupts a
+running turn is never preempted: Amp refuses a continue while another
+live Amp process holds the thread open ("This thread is already open and
+active in another Amp"), and the send now returns that refusal as a
+`busy` failure rather than a false `resumed` (AMUX-164). A continue only
+counts as started when the new run segment prints its own init record;
+an earlier run's init record on the shared thread log does not count. An
+explicit `sessions run -thread` continue likewise never interrupts a
 running turn on its own. There is no per-message steer flag on `amp
 threads continue -x` (and the `--stream-json-input` steer attribute does
 not fit the detached `-x` spawn shape), so the preempt is an abort plus

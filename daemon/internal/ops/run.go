@@ -469,6 +469,11 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if mode != "" && strings.Contains(err.Error(), "Unexpected error inside Amp CLI") {
 			return RunResult{}, Refuse(safesend.ReasonInvalid, "amp rejected mode %q: %v", mode, err)
 		}
+		// Amp refuses a continue while another Amp process holds the
+		// thread open. That is a busy thread, not a resumed one.
+		if strings.Contains(err.Error(), "already open and active in another Amp") {
+			return RunResult{}, Refuse(safesend.ReasonBusy, "amp thread %s is already open and active in another Amp", thread)
+		}
 		return RunResult{}, Refuse(safesend.ReasonFailed, "amp: %v", err)
 	}
 	// The thread keeps the task's title against amp's auto-title, which

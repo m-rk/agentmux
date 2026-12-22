@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,6 +227,10 @@ var ampStartNew = startAmpProcessDetached
 // that don't know it pass "" and inherit whatever the ambient process
 // already carries.
 func StartAmpRun(ctx context.Context, instance, envFile string, argv []string, workdir, logPath string) (string, error) {
+	// A continue appends to the thread's existing log, which already holds
+	// earlier runs' init records. Only bytes written after this point
+	// belong to the run being started.
+	from := ampLogSize(logPath)
 	proc, err := ampStartNew(ctx, instance, envFile, argv, workdir, logPath)
 	if err != nil {
 		return "", err
@@ -234,7 +239,16 @@ func StartAmpRun(ctx context.Context, instance, envFile string, argv []string, w
 	// returns), so release it rather than waiting: its output goes to
 	// the log file, never a pipe that could fill and block it.
 	_ = proc.Release()
-	return waitAmpInit(ctx, logPath)
+	return waitAmpInit(ctx, logPath, from)
+}
+
+// ampLogSize is logPath's current byte size, or 0 when it doesn't exist:
+// the offset where the next run's records will begin.
+func ampLogSize(logPath string) int64 {
+	if info, err := os.Stat(logPath); err == nil {
+		return info.Size()
+	}
+	return 0
 }
 
 func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv []string, workdir, logPath string) (*os.Process, error) {
@@ -304,19 +318,19 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	return proc, nil
 }
 
-// waitAmpInit polls logPath for the stream init record and returns its
-// session_id. A child that exits first, or never prints init within
-// ampRunStartTimeout, is a failed launch (bad mode, no auth): its stderr
-// tail becomes the refusal reason. A bogus -m fails in seconds (confirmed
-// live ~8s), so the 60s bound is only for a hung launch, not the
-// mode-rejection path.
-func waitAmpInit(ctx context.Context, logPath string) (string, error) {
+// waitAmpInit polls logPath after offset from for the stream init record and
+// returns its session_id. A child that exits first, or never prints init
+// within ampRunStartTimeout, is a failed launch (bad mode, no auth, another
+// Amp holding the thread): its stderr tail becomes the refusal reason. A
+// bogus -m fails in seconds (confirmed live ~8s), so the 60s bound is only
+// for a hung launch, not the mode-rejection path.
+func waitAmpInit(ctx context.Context, logPath string, from int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ampRunStartTimeout)
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		id, done, err := scanAmpInit(logPath)
+		id, done, err := scanAmpInit(logPath, from)
 		if err != nil {
 			return "", err
 		}
@@ -324,11 +338,11 @@ func waitAmpInit(ctx context.Context, logPath string) (string, error) {
 			return id, nil
 		}
 		if done {
-			return "", fmt.Errorf("amp exited before printing its init record: %s", ampLogTail(logPath))
+			return "", fmt.Errorf("amp exited before printing its init record: %s", ampLogTailFrom(logPath, from))
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("amp printed no init record within %s: %s", ampRunStartTimeout, ampLogTail(logPath))
+			return "", fmt.Errorf("amp printed no init record within %s: %s", ampRunStartTimeout, ampLogTailFrom(logPath, from))
 		case <-tick.C:
 		}
 	}
@@ -726,11 +740,14 @@ func ampResultReason(subtype, result, resultErr string) string {
 	return "error"
 }
 
-// scanAmpInit reads the init record from logPath: the thread id, or "" if
-// it hasn't arrived yet. done reports the child already exited —
-// approximated by a ".done" sentinel the spawner writes after wait, since
-// the released process can't be waited on here.
-func scanAmpInit(logPath string) (id string, done bool, err error) {
+// scanAmpInit reads the init record from logPath after byte offset from: a
+// continued thread's log already holds earlier runs' init records, so only
+// bytes appended by this run count. If the file is shorter than from (it
+// was replaced or truncated), scanning starts from the beginning. done
+// reports the child already exited — approximated by a ".done" sentinel the
+// spawner writes after wait, since the released process can't be waited on
+// here.
+func scanAmpInit(logPath string, from int64) (id string, done bool, err error) {
 	f, err := os.Open(logPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -739,6 +756,17 @@ func scanAmpInit(logPath string) (id string, done bool, err error) {
 		return "", false, fmt.Errorf("reading amp run log %s: %w", logPath, err)
 	}
 	defer f.Close()
+	if from > 0 {
+		info, serr := f.Stat()
+		if serr != nil {
+			return "", false, fmt.Errorf("reading amp run log %s: %w", logPath, serr)
+		}
+		if info.Size() >= from {
+			if _, err := f.Seek(from, io.SeekStart); err != nil {
+				return "", false, fmt.Errorf("reading amp run log %s: %w", logPath, err)
+			}
+		}
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -763,9 +791,19 @@ func scanAmpInit(logPath string) (id string, done bool, err error) {
 // printed instead of an init record (amp's mode rejection lands on
 // stderr, which the spawner redirects to the same log).
 func ampLogTail(logPath string) string {
+	return ampLogTailFrom(logPath, 0)
+}
+
+// ampLogTailFrom is ampLogTail over the bytes appended at or after from, so
+// a failed continue quotes its own error rather than an earlier run's last
+// lines on the shared log.
+func ampLogTailFrom(logPath string, from int64) string {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		return "(no log)"
+	}
+	if from > 0 && int64(len(data)) >= from {
+		data = data[from:]
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	if len(lines) > 5 {
@@ -863,20 +901,28 @@ func AmpSwapSpawnForTest(threadID string, spawnLog []byte, checkErr error) (rest
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 			return nil, err
 		}
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, err
+		}
 		if spawnLog != nil {
-			if err := os.WriteFile(logPath, spawnLog, 0o600); err != nil {
-				return nil, err
-			}
-			f, err := os.Create(logPath + ".done")
-			if err != nil {
+			if _, err := f.Write(spawnLog); err != nil {
+				_ = f.Close()
 				return nil, err
 			}
 			_ = f.Close()
+			done, err := os.Create(logPath + ".done")
+			if err != nil {
+				return nil, err
+			}
+			_ = done.Close()
 			return os.FindProcess(os.Getpid())
 		}
-		if err := os.WriteFile(logPath, []byte(`{"type":"system","subtype":"init","session_id":"`+threadID+`"}`+"\n"), 0o600); err != nil {
+		if _, err := f.WriteString(`{"type":"system","subtype":"init","session_id":"` + threadID + `"}` + "\n"); err != nil {
+			_ = f.Close()
 			return nil, err
 		}
+		_ = f.Close()
 		return os.FindProcess(os.Getpid())
 	}
 	checkAmpMode = func(_ context.Context, _ string, mode string) error {
