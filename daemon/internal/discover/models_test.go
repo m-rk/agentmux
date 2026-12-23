@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -63,7 +64,8 @@ func newModelFake() *modelFake {
 	 {"id":"c1","type":"model_provider_claude_sub","active":true,"priority":0,"config":{"owner":"someone"}},
 	 {"id":"c2","type":"model_provider_subgo","active":true,"priority":1,"config":{"modelMapping":"lab/new-1 -> new-1\nlab/via-amp -> via-amp\n"}},
 	 {"id":"c3","type":"model_provider_offline","active":false,"priority":2,"config":{"modelMapping":"other/credit-1"}}]`
-	f.ampConn = map[string]string{"lab/via-amp": "model_provider_subgo"}
+	f.ampConn = map[string]string{"lab/via-amp": "model_provider_subgo", "lab/new-1": "model_provider_subgo",
+		"anthropic/claude-alpha-5-5": "model_provider_claude_sub"}
 	return f
 }
 
@@ -138,7 +140,7 @@ func TestRunModelsProposesEveryProviderBatch(t *testing.T) {
 	if batchModel(g, "subgo/kept-1") != nil {
 		t.Error("a configured model was proposed again")
 	}
-	if st.FirstPass["subgo"] == "" || !st.Models["subgo/new-1"].OK || st.Models["subgo/new-2"].OK {
+	if st.FirstPass["subgo opencode"] == "" || st.FirstPass["subgo amp"] == "" || !st.Models["subgo/new-1"].OK || st.Models["subgo/new-2"].OK {
 		t.Errorf("state: %+v", st)
 	}
 	for _, tr := range f.tries {
@@ -191,9 +193,9 @@ func TestRunModelsProposesEveryProviderBatch(t *testing.T) {
 	if r := modelProposal(mps, "subgo/dropped-1"); r == nil || r.Kind != KindRetireModel {
 		t.Errorf("retire: %+v", mps)
 	}
-	// Only that one is checked: routing came from the connection list,
-	// and a model with another runner is tested there.
-	if strings.Join(f.ampCalls, ",") != "lab/via-amp" || st.AmpRoutes["lab/via-amp"].Connection != "model_provider_subgo" {
+	// Each Amp route is checked on its own (AMUX-175), never Amp's own
+	// models or unlisted ones; routing came from the connection list.
+	if strings.Join(f.ampCalls, ",") != "anthropic/claude-alpha-5-5,lab/new-1,lab/via-amp" || st.AmpRoutes["lab/via-amp"].Connection != "model_provider_subgo" {
 		t.Errorf("amp checks: %v", f.ampCalls)
 	}
 
@@ -233,7 +235,7 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 	if strings.Join(tested, ",") != "subgo/kept-1,subgo/new-1,subgo/new-2" {
 		t.Errorf("tested %v", tested)
 	}
-	if st.FirstPass["subgo"] != "" || st.OutOfFuel["subgo"] == "" {
+	if st.FirstPass["subgo opencode"] != "" || st.OutOfFuel["subgo"] == "" {
 		t.Errorf("state after out of fuel: %+v", st)
 	}
 	g := modelProposal(mps, "models:subgo")
@@ -262,7 +264,7 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 
 	// After the first pass, at most DailyTests a day.
 	st3 := LoadTestState("/nonexistent")
-	st3.FirstPass["subgo"] = "2026-01-01T00:00:00Z"
+	st3.FirstPass["subgo opencode"] = "2026-01-01T00:00:00Z"
 	f4 := newModelFake()
 	for i := 0; i < 8; i++ {
 		f4.outputs["opencode models --verbose"] += ocEntry("subgo", fmt.Sprintf("more-%d", i), 0)
@@ -398,7 +400,7 @@ func TestRunModelsAmpCheckServedByAmpStops(t *testing.T) {
 	if batchModel(g, "subgo/via-amp") != nil || batchModel(g, "subgo/via-amp-2") != nil {
 		t.Errorf("proposed after Amp served the check: %+v", g)
 	}
-	if st.FirstPass["subgo"] != "" {
+	if st.FirstPass["subgo amp"] != "" {
 		t.Error("first pass marked finished")
 	}
 }
@@ -442,5 +444,198 @@ func TestDryRunListsChecksAndRunsNone(t *testing.T) {
 		if strings.Contains(all, never) {
 			t.Errorf("would check %q:\n%s", never, all)
 		}
+	}
+}
+
+// Each route is tested on its own (AMUX-175): a model is offered on the
+// runners whose test passed, and a failure on one never hides it on
+// another.
+func TestRunModelsTestsEachRoute(t *testing.T) {
+	f := newModelFake()
+	f.outputs["opencode models --verbose"] = ocEntry("subgo", "both", 0) + ocEntry("subgo", "oc-bad", 0) +
+		ocEntry("subgo", "oc-only", 0) + ocEntry("subgo", "amp-bad", 0)
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[{"id":"lab/both"},{"id":"lab/oc-bad"},{"id":"lab/amp-bad"},{"id":"lab/not-included"}]}`
+	f.outputs["amp config model-providers list --json"] = `[{"type":"model_provider_subgo","active":true,"priority":0,
+	 "config":{"modelMapping":"lab/both -> both\nlab/oc-bad -> oc-bad\nlab/amp-bad -> amp-bad\nlab/not-included -> not-included"}}]`
+	f.ampConn = map[string]string{"lab/both": "model_provider_subgo", "lab/oc-bad": "model_provider_subgo"}
+	f.fail = map[string]bool{"subgo/oc-bad": true}
+	env := f.modelEnv()
+	check := env.AmpCheck
+	env.AmpCheck = func(ctx context.Context, tg probe.Target) (string, *probe.Failure) {
+		if tg.Model == "lab/amp-bad" || tg.Model == "lab/not-included" {
+			f.ampCalls = append(f.ampCalls, tg.Model)
+			return "model_provider_subgo", &probe.Failure{Kind: catalogue.ErrKindOther, Words: "Model not-included isn't included in Sub Go"}
+		}
+		return check(ctx, tg)
+	}
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st, &rep)
+	g := modelProposal(mps, "models:subgo")
+	runners := func(id string) string {
+		m := batchModel(g, id)
+		if m == nil {
+			return "-"
+		}
+		var rs []string
+		for _, r := range m.Runners {
+			rs = append(rs, r.Runner)
+		}
+		return strings.Join(rs, ",")
+	}
+	for id, want := range map[string]string{
+		"subgo/both":         "opencode,amp", // both pass
+		"subgo/oc-bad":       "amp",          // opencode fails, Amp passes
+		"subgo/oc-only":      "opencode",     // only opencode reaches it
+		"subgo/amp-bad":      "opencode",     // Amp fails, opencode passes
+		"subgo/not-included": "-",            // its only route failed
+	} {
+		if got := runners(id); got != want {
+			t.Errorf("%s: runners %q, want %q", id, got, want)
+		}
+	}
+	// The provider's own reason is passed on.
+	if !seen(rep, "subgo/not-included", "isn't included in Sub Go") || !seen(rep, "subgo/oc-bad", "test run failed") {
+		t.Errorf("reasons: %+v", rep.Seen)
+	}
+	if !st.Models["subgo/oc-bad"].OK || st.Routes[RouteKey("subgo/oc-bad", "opencode")].OK {
+		t.Errorf("summary or route: %+v", st)
+	}
+	// When opencode works again, the failed route is retested and joins
+	// the model on the next search.
+	f2 := newModelFake()
+	f2.outputs = f.outputs
+	f2.ampConn = f.ampConn
+	mps2 := RunModels(context.Background(), f2.modelEnv(), mustParse(t, modelsCatalogue), &st, &Report{})
+	var retried []string
+	for _, tr := range f2.tries {
+		if tr.Runner == catalogue.RunnerOpencode {
+			retried = append(retried, tr.Model)
+		}
+	}
+	if strings.Join(retried, ",") != "subgo/oc-bad" {
+		t.Errorf("retested %v", retried)
+	}
+	if m := batchModel(modelProposal(mps2, "models:subgo"), "subgo/oc-bad"); m == nil || len(m.Runners) != 2 {
+		t.Errorf("recovered route not offered: %+v", m)
+	}
+}
+
+// One expired sign-in costs one test: the runner is left for that
+// provider until the next search, and the models stay offered on Amp.
+func TestRunModelsSignInFailureStopsThatRunner(t *testing.T) {
+	f := newModelFake()
+	f.outputs["opencode models --verbose"] = ocEntry("subgo", "a", 0) + ocEntry("subgo", "b", 0) + ocEntry("subgo", "c", 0)
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[{"id":"lab/a"},{"id":"lab/b"},{"id":"lab/c"}]}`
+	f.outputs["amp config model-providers list --json"] = `[{"type":"model_provider_subgo","active":true,"priority":0,"config":{"modelMapping":"lab/a -> a\nlab/b -> b\nlab/c -> c"}}]`
+	f.ampConn = map[string]string{"lab/a": "model_provider_subgo", "lab/b": "model_provider_subgo", "lab/c": "model_provider_subgo"}
+	env := f.modelEnv()
+	ocTries := 0
+	env.Try = func(_ context.Context, tg probe.Target) probe.Attempt {
+		if tg.Runner != catalogue.RunnerOpencode {
+			return probe.Attempt{}
+		}
+		ocTries++
+		return probe.Attempt{Err: &probe.Failure{Kind: catalogue.ErrKindAuth, Words: "the provider refused the sign-in"}}
+	}
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st, &rep)
+	if ocTries != 1 {
+		t.Errorf("opencode tried %d times after a sign-in failure", ocTries)
+	}
+	g := modelProposal(mps, "models:subgo")
+	for _, id := range []string{"subgo/a", "subgo/b", "subgo/c"} {
+		m := batchModel(g, id)
+		if m == nil || len(m.Runners) != 1 || m.Runners[0].Runner != "amp" {
+			t.Errorf("%s: %+v", id, m)
+		}
+	}
+	if st.FirstPass["subgo opencode"] != "" || st.FirstPass["subgo amp"] == "" {
+		t.Errorf("first pass: %+v", st.FirstPass)
+	}
+	if _, ok := st.Routes[RouteKey("subgo/a", "opencode")]; ok {
+		t.Error("a sign-in failure was recorded as the model's test")
+	}
+	found := false
+	for _, e := range rep.Errors {
+		found = found || strings.Contains(e, "sign-in failed")
+	}
+	if !found {
+		t.Errorf("not reported: %v", rep.Errors)
+	}
+}
+
+// A failed check answered by an unconnected type was served by Amp
+// itself, and stops the Amp checks too.
+func TestRunModelsAmpFailureAnsweredByAmpStops(t *testing.T) {
+	f := newModelFake()
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[{"id":"lab/via-amp"},{"id":"lab/via-amp-2"}]}`
+	f.outputs["amp config model-providers list --json"] = `[{"type":"model_provider_subgo","active":true,"priority":0,"config":{"modelMapping":"lab/via-amp\nlab/via-amp-2"}}]`
+	env := f.modelEnv()
+	env.AmpCheck = func(_ context.Context, tg probe.Target) (string, *probe.Failure) {
+		f.ampCalls = append(f.ampCalls, tg.Model)
+		return "amp_credits", &probe.Failure{Kind: catalogue.ErrKindOther}
+	}
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st, &rep)
+	if strings.Join(f.ampCalls, ",") != "lab/via-amp" {
+		t.Errorf("checks: %v", f.ampCalls)
+	}
+}
+
+func TestCleanReason(t *testing.T) {
+	for in, want := range map[string]string{
+		"400 Model hy-x isn't included in Sub Go. See the models it includes at https://example.invalid/docs/x": "Model hy-x isn't included in Sub Go",
+		"Model old-1 is deprecated, use new-1":                                       "Model old-1 is deprecated, use new-1",
+		"denied for someone@example.invalid on 12345678-1234-4234-8234-123456789012": "denied for on",
+	} {
+		if got := CleanReason(in); got != want {
+			t.Errorf("CleanReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestAmpCheckerReadsErrorObject(t *testing.T) {
+	c := &AmpChecker{Output: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "threads" {
+			return []byte("T-11111111-2222-4333-8444-555555555555\n"), nil
+		}
+		return []byte(`{"ok":false,"error":{"code":"MODEL_PROVIDER_ERROR","message":"400 Model m isn't included in Sub Go. See the models it includes at https://example.invalid/x","status":400,
+		 "details":{"connectionID":"12345678-1234-4234-8234-123456789012","connectionType":"model_provider_subgo"}},"modelRouting":{"connectionType":"model_provider_subgo"}}`), errors.New("exit 1")
+	}}
+	conn, fail := c.Check(context.Background(), probe.Target{Model: "lab/m"})
+	if conn != "model_provider_subgo" || fail == nil || fail.Words != "Model m isn't included in Sub Go" {
+		t.Errorf("got %q %+v", conn, fail)
+	}
+}
+
+// A pass saved before routes were tested on their own stands for its
+// first non-Amp runner; a saved failure is tested again on every route.
+func TestRunModelsMigratesModelTests(t *testing.T) {
+	f := newModelFake()
+	st := LoadTestState("/nonexistent")
+	st.Models["subgo/new-1"] = catalogue.ModelTest{OK: true, At: "2026-01-01T00:00:00Z"}
+	st.Models["subgo/new-2"] = catalogue.ModelTest{OK: false, Reason: "auth", At: "2026-01-01T00:00:00Z"}
+	RunModels(context.Background(), f.modelEnv(), mustParse(t, modelsCatalogue), &st, &Report{})
+	for _, tr := range f.tries {
+		if tr.Model == "subgo/new-1" {
+			t.Error("a saved pass was tested again on opencode")
+		}
+	}
+	if !st.Routes[RouteKey("subgo/new-1", "opencode")].OK {
+		t.Errorf("not carried: %+v", st.Routes)
+	}
+	tested2 := false
+	for _, tr := range f.tries {
+		tested2 = tested2 || tr.Model == "subgo/new-2"
+	}
+	if !tested2 {
+		t.Error("a saved failure was not tested again")
+	}
+	// The Amp route of new-1 is still checked on its own.
+	if !strings.Contains(strings.Join(f.ampCalls, ","), "lab/new-1") {
+		t.Errorf("amp route not checked: %v", f.ampCalls)
 	}
 }

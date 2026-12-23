@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
@@ -45,8 +46,8 @@ func (c *AmpChecker) Check(ctx context.Context, t probe.Target) (string, *probe.
 		ModelRouting struct {
 			ConnectionType string `json:"connectionType"`
 		} `json:"modelRouting"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
 	}
 	if json.Unmarshal(out, &r) != nil {
 		if err != nil {
@@ -54,15 +55,64 @@ func (c *AmpChecker) Check(ctx context.Context, t probe.Target) (string, *probe.
 		}
 		return "", &probe.Failure{Kind: catalogue.ErrKindOther, Words: "the check's answer was unreadable"}
 	}
+	conn := r.ModelRouting.ConnectionType
 	if !r.OK || err != nil {
-		f := probe.Classify(r.Error + " " + r.Message)
+		msg := checkErrorMessage(r.Error, r.Message)
+		f := probe.Classify(msg)
 		if f == nil {
 			f = &probe.Failure{Kind: catalogue.ErrKindOther}
 		}
 		f.Words = "the check did not pass"
-		return "", f
+		if why := CleanReason(msg); why != "" {
+			f.Words = why
+		}
+		return conn, f
 	}
-	return r.ModelRouting.ConnectionType, nil
+	return conn, nil
+}
+
+// checkErrorMessage is the provider's message from a check's error: an
+// object with a message (the provider's own words), or a plain string.
+// The rest of the object (connection ids, names) is never read.
+func checkErrorMessage(raw json.RawMessage, message string) string {
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Message != "" {
+		return obj.Message
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil && str != "" {
+		return str
+	}
+	return message
+}
+
+var (
+	reasonURL    = regexp.MustCompile(`(?i)\bhttps?://\S+`)
+	reasonEmail  = regexp.MustCompile(`[\w.+-]+@[\w-]+(\.[\w-]+)+`)
+	reasonID     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[A-Za-z0-9_-]{32,}\b`)
+	reasonSee    = regexp.MustCompile(`(?i)\s*see [^.]*$`)
+	reasonStatus = regexp.MustCompile(`^\d{3}\s+`)
+	reasonSpace  = regexp.MustCompile(`\s+`)
+)
+
+// CleanReason keeps a provider's reason for a failed check (such as "not
+// included" or "deprecated, use another") and drops what could identify
+// the account: links, email addresses and long ids. It is short enough
+// for one line.
+func CleanReason(s string) string {
+	s = reasonURL.ReplaceAllString(s, "")
+	s = reasonEmail.ReplaceAllString(s, "")
+	s = reasonID.ReplaceAllString(s, "")
+	s = reasonSpace.ReplaceAllString(strings.TrimSpace(s), " ")
+	s = reasonSee.ReplaceAllString(s, "")
+	s = reasonStatus.ReplaceAllString(s, "")
+	s = strings.TrimRight(strings.TrimSpace(s), " .,:;")
+	if len(s) > 160 {
+		s = strings.TrimSpace(s[:157]) + "..."
+	}
+	return s
 }
 
 // Close archives the check thread, if one was made.

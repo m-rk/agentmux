@@ -76,9 +76,15 @@ type AmpRoute struct {
 // catalogue.ModelTestsPath: each model's last test, each Amp model's
 // route, and which providers finished their first full pass.
 type TestState struct {
-	Models    map[string]catalogue.ModelTest `json:"models"`
+	Models map[string]catalogue.ModelTest `json:"models"`
+	// Routes is each route's own last test, by RouteKey (AMUX-175): a
+	// model is offered on the runners whose test passed, so one runner's
+	// failure never hides it on another. Models is their summary.
+	Routes    map[string]catalogue.ModelTest `json:"routes,omitempty"`
 	AmpRoutes map[string]AmpRoute            `json:"amp_routes,omitempty"`
-	FirstPass map[string]string              `json:"first_pass,omitempty"`
+	// FirstPass is when each provider's first full pass on one runner
+	// finished, by "<provider> <runner>".
+	FirstPass map[string]string `json:"first_pass,omitempty"`
 	// OutOfFuel is the day (YYYY-MM-DD) a provider last answered out of
 	// fuel; it is not tested again that day.
 	OutOfFuel map[string]string `json:"out_of_fuel,omitempty"`
@@ -92,6 +98,9 @@ func LoadTestState(path string) TestState {
 	}
 	if st.Models == nil {
 		st.Models = map[string]catalogue.ModelTest{}
+	}
+	if st.Routes == nil {
+		st.Routes = map[string]catalogue.ModelTest{}
 	}
 	if st.AmpRoutes == nil {
 		st.AmpRoutes = map[string]AmpRoute{}
@@ -114,8 +123,11 @@ func SaveTestState(path string, st TestState) error {
 	return writeAtomic(path, append(b, '\n'), 0o644)
 }
 
-// DailyTests is how many new or failed models of one provider are tested
-// a day after its first pass.
+// RouteKey is a route's key in TestState.Routes.
+func RouteKey(id, runner string) string { return id + " " + runner }
+
+// DailyTests is how many new or failed routes of one provider on one
+// runner are tested a day after their first pass.
 const DailyTests = 5
 
 // ModelEnv is what provider-first discovery needs beyond Env.
@@ -179,10 +191,14 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 	// provider's models, one at a time.
 	for _, f := range merged {
 		if f.tested {
-			st.Models[f.cfg.ID()] = testOf(f.testErr, now)
+			st.Routes[RouteKey(f.cfg.ID(), f.cfg.Runners[0].Runner)] = testOf(f.testErr, now)
 		}
+		migrateTest(st, f)
 	}
 	testModels(ctx, env, merged, billing, conns, st, today, now, rep)
+	for _, f := range merged {
+		summarize(st, f)
+	}
 
 	byProvider := map[string]*ModelProposal{}
 	add := func(p string) *ModelProposal {
@@ -200,15 +216,30 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 	}
 	for _, f := range merged {
 		id := f.cfg.ID()
-		t, tested := st.Models[id]
-		if tested && !t.OK {
-			rep.Seen = append(rep.Seen, Seen{Runner: f.cfg.Runners[0].Runner, Model: id, Why: "its test run failed: " + t.Reason})
-			continue
-		}
-		if !tested && billing[f.cfg.Provider].billing == catalogue.BillingSubscription {
-			continue // waits for its test, next run
-		}
 		cur, known := have[id]
+		if billing[f.cfg.Provider].billing == catalogue.BillingSubscription {
+			// Only the routes whose own test passed (or that the config
+			// already has) are offered.
+			var keep []catalogue.ModelRoute
+			var failed []string
+			for _, r := range f.cfg.Runners {
+				t, ok := st.Routes[RouteKey(id, r.Runner)]
+				switch {
+				case ok && t.OK, known && hasRoute(cur, r.Runner):
+					keep = append(keep, r)
+				case ok:
+					failed = append(failed, r.Runner+": "+t.Reason)
+				}
+			}
+			for _, fl := range failed {
+				runner, why, _ := strings.Cut(fl, ": ")
+				rep.Seen = append(rep.Seen, Seen{Runner: runner, Model: id, Why: "its test run failed: " + why})
+			}
+			if len(keep) == 0 {
+				continue // failed everywhere, or waits for a test
+			}
+			f.cfg.Runners = keep
+		}
 		var extra []catalogue.ModelRoute
 		for _, r := range f.cfg.Runners {
 			if !known || !hasRoute(cur, r.Runner) {
@@ -255,14 +286,23 @@ func testOf(f *probe.Failure, now string) catalogue.ModelTest {
 	if f == nil {
 		return catalogue.ModelTest{OK: true, At: now}
 	}
-	return catalogue.ModelTest{OK: false, Reason: failWords(f), At: now}
+	// The provider's own reason when there is one (AMUX-175), cleaned of
+	// anything that could identify the account.
+	why := CleanReason(f.Words)
+	if why == "" {
+		why = failWords(f)
+	}
+	return catalogue.ModelTest{OK: false, Reason: why, At: now}
 }
 
-// testModels runs the tiny tests the rules allow. Only subscription
-// providers are tested: a per-use or unknown one would be billed. A
-// provider's first pass tests every model in one go; afterwards only new
-// and failed ones, DailyTests a day. A provider that answers out of fuel,
-// or whose hourly probe last did, is left for the day.
+// testModels runs the tiny tests the rules allow, one per route
+// (AMUX-175). Only subscription providers are tested: a per-use or
+// unknown one would be billed. A provider's first pass on a runner tests
+// every route there in one go; afterwards only new and failed ones,
+// DailyTests a day. A provider that answers out of fuel, or whose hourly
+// probe last did, is left for the day. A runner whose sign-in fails is
+// left for that provider until the next search, so one expired key costs
+// one test, not one per model.
 func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[string]billingGuess, conns []ampproviders.Connection, st *TestState, today, now string, rep *Report) {
 	ampStopped := false
 	quotaDown := map[string]bool{}
@@ -283,79 +323,142 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 			rep.Errors = append(rep.Errors, p+": out of fuel; its models are tested another day")
 			continue
 		}
-		first := st.FirstPass[p] == ""
-		budget := DailyTests
-		finished := true
+		budget := map[string]int{}
+		unfinished := map[string]bool{}
+		signInFailed := map[string]bool{}
+	provider:
 		for _, f := range byProv[p] {
 			id := f.cfg.ID()
-			if t, ok := st.Models[id]; ok && t.OK {
-				continue
-			}
-			if !first && budget == 0 {
-				finished = false
-				break
-			}
-			t, ok := testTarget(f)
-			if !ok {
-				continue
-			}
-			if t.Runner == catalogue.RunnerAmp && (ampStopped || env.AmpCheck == nil) {
-				finished = false
-				continue
-			}
-			if env.Pause != nil {
-				env.Pause(ctx)
-			}
-			var a probe.Attempt
-			if t.Runner == catalogue.RunnerAmp {
-				conn, fail := env.AmpCheck(ctx, t)
-				a.Err = fail
-				if fail == nil && !ampproviders.IsConnected(conns, conn) {
-					// Amp served it itself, against what its connections
-					// say: no more Amp checks this run.
-					ampStopped = true
-					finished = false
-					a.Err = &probe.Failure{Kind: catalogue.ErrKindOther, Words: "Amp served the check itself, not a connected provider"}
-					rep.Errors = append(rep.Errors, "amp: a check of "+t.Model+" was served by Amp itself, not a connected provider; Amp checks stopped for this run")
-				} else if fail == nil {
-					st.AmpRoutes[t.Model] = AmpRoute{Connection: conn, At: now}
+			for _, r := range f.cfg.Runners {
+				t, ok := testTarget(f, r)
+				if !ok {
+					continue
 				}
-			} else {
-				a = env.Try(ctx, t)
+				key := RouteKey(id, r.Runner)
+				if prev, ok := st.Routes[key]; ok && prev.OK {
+					continue
+				}
+				first := st.FirstPass[p+" "+r.Runner] == ""
+				if signInFailed[r.Runner] || (r.Runner == catalogue.RunnerAmp && (ampStopped || env.AmpCheck == nil)) ||
+					(!first && budget[r.Runner] >= DailyTests) {
+					unfinished[r.Runner] = true
+					continue
+				}
+				if env.Pause != nil {
+					env.Pause(ctx)
+				}
+				var a probe.Attempt
+				if r.Runner == catalogue.RunnerAmp {
+					conn, fail := env.AmpCheck(ctx, t)
+					a.Err = fail
+					// A check answered by Amp itself, against what its
+					// connections say, stops Amp checks for this run.
+					if (fail == nil || conn != "") && !ampproviders.IsConnected(conns, conn) {
+						ampStopped = true
+						unfinished[r.Runner] = true
+						rep.Errors = append(rep.Errors, "amp: a check of "+t.Model+" was served by Amp itself, not a connected provider; Amp checks stopped for this run")
+						continue
+					}
+					if fail == nil {
+						st.AmpRoutes[t.Model] = AmpRoute{Connection: conn, At: now}
+					}
+				} else {
+					a = env.Try(ctx, t)
+				}
+				budget[r.Runner]++
+				if a.Err != nil && a.Err.Kind == catalogue.ErrKindQuota {
+					st.OutOfFuel[p] = today
+					rep.Errors = append(rep.Errors, p+": out of fuel during tests; the rest wait for another day")
+					for _, rr := range f.cfg.Runners {
+						unfinished[rr.Runner] = true
+					}
+					for _, ff := range byProv[p] {
+						for _, rr := range ff.cfg.Runners {
+							unfinished[rr.Runner] = true
+						}
+					}
+					break provider
+				}
+				if a.Err != nil && a.Err.Kind == catalogue.ErrKindAuth && r.Runner != catalogue.RunnerAmp {
+					signInFailed[r.Runner] = true
+					rep.Errors = append(rep.Errors, fmt.Sprintf("%s on %s: sign-in failed (%s); its tests there wait for the next search", p, r.Runner, failWords(a.Err)))
+					unfinished[r.Runner] = true
+					continue // a sign-in failure says nothing about the model
+				}
+				st.Routes[key] = testOf(a.Err, now)
 			}
-			budget--
-			if a.Err != nil && a.Err.Kind == catalogue.ErrKindQuota {
-				st.OutOfFuel[p] = today
-				rep.Errors = append(rep.Errors, p+": out of fuel during tests; the rest wait for another day")
-				finished = false
-				break
-			}
-			st.Models[id] = testOf(a.Err, now)
 		}
-		if first && finished {
-			st.FirstPass[p] = now
+		runners := map[string]bool{}
+		for _, f := range byProv[p] {
+			for _, r := range f.cfg.Runners {
+				if _, ok := testTarget(f, r); ok {
+					runners[r.Runner] = true
+				}
+			}
+		}
+		for r := range runners {
+			if !unfinished[r] && st.FirstPass[p+" "+r] == "" {
+				st.FirstPass[p+" "+r] = now
+			}
 		}
 	}
 }
 
-// testTarget is how a model is tested: on its provider's own runner, and
-// on Amp (a check-access run, billed to the connected provider) only when
-// no other runner reaches it.
-func testTarget(f found) (probe.Target, bool) {
+// migrateTest carries a pass saved before routes were tested on their
+// own: it was the model's first runner other than Amp (the only one that
+// was tested then). A failure is not carried, so it is tested again.
+func migrateTest(st *TestState, f found) {
+	id := f.cfg.ID()
+	old, ok := st.Models[id]
+	if !ok || !old.OK {
+		return
+	}
 	for _, r := range f.cfg.Runners {
-		switch r.Runner {
-		case catalogue.RunnerCodex:
-			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}, true
-		case catalogue.RunnerOpencode:
-			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model, SignedIn: true}, true
-		case catalogue.RunnerClaudeCode:
-			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}, true
+		if _, ok := st.Routes[RouteKey(id, r.Runner)]; ok {
+			return
 		}
 	}
 	for _, r := range f.cfg.Runners {
-		if r.Runner == catalogue.RunnerAmp {
-			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}, true
+		if r.Runner != catalogue.RunnerAmp {
+			st.Routes[RouteKey(id, r.Runner)] = old
+			return
 		}
+	}
+}
+
+// summarize sets a model's summary test from its routes: ok when any
+// route passed, else failed with each runner's reason.
+func summarize(st *TestState, f found) {
+	id := f.cfg.ID()
+	var reasons []string
+	at := ""
+	for _, r := range f.cfg.Runners {
+		t, ok := st.Routes[RouteKey(id, r.Runner)]
+		if !ok {
+			continue
+		}
+		if t.OK {
+			st.Models[id] = t
+			return
+		}
+		reasons = append(reasons, r.Runner+": "+t.Reason)
+		at = t.At
+	}
+	if len(reasons) > 0 {
+		st.Models[id] = catalogue.ModelTest{OK: false, Reason: strings.Join(reasons, "; "), At: at}
+	}
+}
+
+// testTarget is how one route is tested: a tiny run on its runner, or on
+// Amp a check-access run billed to the connected provider that serves it.
+func testTarget(f found, r catalogue.ModelRoute) (probe.Target, bool) {
+	t := probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}
+	switch r.Runner {
+	case catalogue.RunnerCodex, catalogue.RunnerClaudeCode, catalogue.RunnerAmp:
+		return t, true
+	case catalogue.RunnerOpencode:
+		t.SignedIn = true
+		return t, true
 	}
 	return probe.Target{}, false
 }

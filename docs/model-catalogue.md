@@ -190,20 +190,28 @@ unknown), so its models come in off. A configured model that a provider
 no longer lists is proposed as `retire`, which marks it `unavailable`.
 
 Only subscription providers are test-run, since a test on anything else
-would be billed. A model is tested on a runner other than Amp when it has
-one. One reachable only through Amp is tested with one `amp config
-model-providers check-access` run on an empty private thread, archived
-afterwards, billed to the connected provider that serves it. Only the
-connection type is read from the answer. If a check is answered by Amp
-itself, against what the connections say, Amp checks stop for the rest of
-that run and the run says so. A provider's first pass tests all its models, one at a
-time. After that only new and failed ones are tested, 5 a day per
-provider. A provider that answers out of fuel, or that the hourly probe
-last found out of fuel, is left alone for the rest of the day. opencode
-tests run with the user's normal opencode data, so the sign-in is never
-copied or moved. Each test runs in an empty folder, and the one session
-it made is deleted afterwards. A model whose test failed is not proposed.
-An untested subscription model waits for its test.
+would be billed. Each route is tested on its own (AMUX-175): a model is
+offered on the runners whose test passed, Amp alone if only Amp's did,
+and a failure on one runner never hides the model on another. An Amp
+route is tested with one `amp config model-providers check-access` run on
+an empty private thread, archived afterwards, billed to the connected
+provider that serves it. Only the connection type and the error message
+are read from the answer. If a check is answered by Amp itself, against
+what the connections say, Amp checks stop for the rest of that run and
+the run says so.
+
+A provider's first pass on a runner tests all its routes there, one at a
+time. After that only new and failed routes are tested, 5 a day per
+provider and runner, so a runner that works again joins the model on a
+later search. A provider that answers out of fuel, or that the hourly
+probe last found out of fuel, is left alone for the rest of the day. A
+runner whose sign-in fails is left for that provider until the next
+search, so an expired key costs one test, and the failure is not held
+against the models. opencode tests run with the user's normal opencode
+data, so the sign-in is never copied or moved. Each test runs in an empty
+folder, and the one session it made is deleted afterwards. A failed test
+keeps the provider's own reason (such as a model not included in a plan,
+or deprecated), with links, email addresses and long ids removed.
 
 `agentmux models discover -dry-run` lists every test and check a real run
 would make, and the Amp models left out or skipped. It runs only the
@@ -215,8 +223,10 @@ Results are kept in `~/.local/state/agentmux/model-tests.json`:
 ```json
 {
   "models": {"subco/example-2": {"ok": true, "at": "2026-06-01T00:00:00Z"}},
+  "routes": {"subco/example-2 opencode": {"ok": false, "reason": "Model example-2 is deprecated", "at": "..."},
+             "subco/example-2 amp": {"ok": true, "at": "..."}},
   "amp_routes": {"example-lab/example-2": {"connection": "model_provider_subco", "at": "..."}},
-  "first_pass": {"subco": "2026-06-01T00:00:00Z"},
+  "first_pass": {"subco amp": "2026-06-01T00:00:00Z"},
   "out_of_fuel": {"subco": "2026-06-02"}
 }
 ```
