@@ -50,6 +50,10 @@ command.
   provider and model when an instance is created).
 - `hosts[]`: one live result per configured host. A check that failed is
   listed with `available: false` and a `reason`; an entry is never dropped.
+- `unavailable`: set when the provider dropped the model. The entry stays,
+  and every host reads `available: false` with this as the reason. Clear it
+  to offer the entry again. [Model discovery](models-discover.md) proposes
+  it; `models accept` sets it.
 - Fields are only ever added. Readers must ignore fields they don't know.
 
 ### Launching a speed

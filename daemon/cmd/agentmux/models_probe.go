@@ -93,6 +93,9 @@ func runModelsProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "models probe: saving state: %v\n", err)
 		os.Exit(1)
 	}
+	// Once a day, look for models the catalogue doesn't offer yet; it
+	// only writes proposals (AMUX-170).
+	discoverDaily(ctx, cfg, os.Stderr)
 	if *jsonOut {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"providers": rows})
 		return

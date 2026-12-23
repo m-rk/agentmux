@@ -57,6 +57,9 @@ type Attempt struct {
 	// Session is the runner's own thread or session id, if it said; only
 	// for the usage line.
 	Session string
+	// Models are the model ids the runner said it used, where it says
+	// (Claude Code's modelUsage): how a family alias resolves.
+	Models []string
 	// Err is nil when the provider answered OK.
 	Err *Failure
 }

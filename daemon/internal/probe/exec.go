@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -192,13 +193,18 @@ func Parse(runner string, out []byte) Attempt {
 	switch runner {
 	case catalogue.RunnerClaudeCode:
 		var r struct {
-			IsError   bool         `json:"is_error"`
-			Result    string       `json:"result"`
-			SessionID string       `json:"session_id"`
-			Usage     anthropicUse `json:"usage"`
+			IsError   bool                       `json:"is_error"`
+			Result    string                     `json:"result"`
+			SessionID string                     `json:"session_id"`
+			Usage     anthropicUse               `json:"usage"`
+			Models    map[string]json.RawMessage `json:"modelUsage"`
 		}
 		if json.Unmarshal(bytes.TrimSpace(out), &r) == nil {
 			a.Session, a.Tokens = r.SessionID, r.Usage.tokens()
+			for m := range r.Models {
+				a.Models = append(a.Models, m)
+			}
+			sort.Strings(a.Models)
 			a.Tokens.Requests = 1
 			if r.IsError {
 				errText = r.Result

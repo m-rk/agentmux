@@ -109,6 +109,11 @@ type Offering struct {
 	// Hosts are the hosts the entry is configured for, by name as in
 	// hosts.yaml ("local" for the machine running the command).
 	Hosts []string `yaml:"hosts" json:"-"`
+	// Unavailable, when set, says why the entry is offered nowhere: the
+	// provider dropped the model. The entry is kept, not deleted, so a
+	// hand-made entry and its settings survive; clear it to offer it
+	// again. `models discover` proposes it and `models accept` sets it.
+	Unavailable string `yaml:"unavailable,omitempty" json:"unavailable,omitempty"`
 	// Availability is the live per-host check; filled by Check, never
 	// read from config.
 	Availability []HostAvailability `yaml:"-" json:"hosts"`

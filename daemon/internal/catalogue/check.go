@@ -20,6 +20,9 @@ var runnerBinaries = map[string]string{
 	RunnerKilo:       "kilo",
 }
 
+// RunnerBinary is the executable that launches runner, or "".
+func RunnerBinary(runner string) string { return runnerBinaries[runner] }
+
 // LocalRunners reports which runners are installed on this machine, by
 // looking for their executable the way agentmux starts them: the current
 // user's install dirs (~/.local/bin, ~/.npm-global/bin, /opt/homebrew/bin,
@@ -185,6 +188,8 @@ func Build(c Config, reports map[string]HostReport, localName string) Catalogue 
 			}
 			rep, ok := reports[h]
 			switch {
+			case o.Unavailable != "":
+				a.Reason = o.Unavailable
 			case !ok:
 				a.Reason = "host was not checked"
 			case rep.Err != "":

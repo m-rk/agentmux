@@ -15,12 +15,21 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/probe"
 )
 
-const modelsUsage = "usage: agentmux models list [-json] [-config PATH] [-catalogue PATH] [-hosts PATH]\n       agentmux models probe [-json] [-host H] [-catalogue PATH]"
+const modelsUsage = "usage: agentmux models list [-json] [-config PATH] [-catalogue PATH] [-hosts PATH]\n       agentmux models probe [-json] [-host H] [-catalogue PATH]\n       agentmux models discover [-json] [-catalogue PATH] [-proposals PATH]\n       agentmux models accept [-catalogue PATH] [-proposals PATH] [-dry-run] all|ID..."
 
 func runModelsCmd(args []string) {
-	if len(args) > 0 && args[0] == "probe" {
-		runModelsProbe(args[1:])
-		return
+	if len(args) > 0 {
+		switch args[0] {
+		case "probe":
+			runModelsProbe(args[1:])
+			return
+		case "discover":
+			runModelsDiscover(args[1:])
+			return
+		case "accept":
+			runModelsAccept(args[1:])
+			return
+		}
 	}
 	if len(args) == 0 || args[0] != "list" {
 		fmt.Fprintln(os.Stderr, modelsUsage)
