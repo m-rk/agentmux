@@ -274,6 +274,7 @@ func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req 
 	start := time.Now()
 	deadline := start.Add(req.Wait)
 	turnDeadline := start.Add(max(req.Wait, sendTurnGrace))
+	boxDeadline := start.Add(max(req.Wait, sendBoxWait))
 	var draftSince time.Time
 	midturn := false
 	// resent is set when this very message was stuck in the box already and
@@ -323,6 +324,20 @@ ready:
 			if !time.Now().Before(turnDeadline) {
 				return Refuse(safesend.ReasonBusy, "something else is typing into %s", instance)
 			}
+			if err := sleepCtx(ctx, sendTurnPoll); err != nil {
+				return err
+			}
+			continue
+		}
+		if !safesend.BoxShown(agent, pane.Content) &&
+			(state == safesend.StateReady || state == safesend.StateDraft && time.Since(started) < sendYoung) {
+			// Still loading, or showing something else: a paste would go in
+			// blind. The ❯ lines of a new session's chat aren't a draft.
+			if !time.Now().Before(boxDeadline) {
+				return Refuse(safesend.ReasonBusy, "%s isn't showing its input box yet", instance)
+			}
+			draftSince = time.Time{}
+			turn.release()
 			if err := sleepCtx(ctx, sendTurnPoll); err != nil {
 				return err
 			}
@@ -378,7 +393,7 @@ ready:
 				continue
 			}
 			if ours {
-				held, _ := pressUntilSent(ctx, c, instance, time.Time{}, func(pane string) safesend.Unsent {
+				held, _ := pressUntilSent(ctx, c, instance, started, time.Time{}, func(pane string) safesend.Unsent {
 					box, unsent := safesend.UnsentDigest(agent, pane)
 					switch {
 					case !unsent:
@@ -466,7 +481,7 @@ ready:
 					continue
 				}
 			}
-			unsent, last := pressUntilSent(ctx, c, instance, submitted, func(pane string) safesend.Unsent {
+			unsent, last := pressUntilSent(ctx, c, instance, started, submitted, func(pane string) safesend.Unsent {
 				return safesend.UnsentIn(agent, pane, message)
 			})
 			if unsent != safesend.UnsentNone {

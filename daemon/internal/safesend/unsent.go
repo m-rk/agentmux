@@ -59,6 +59,20 @@ func UnsentIn(agent, pane, message string) Unsent {
 	return UnsentNone
 }
 
+// BoxShown reports whether a pane shows an input box to paste into: one with
+// its rules, or an empty ❯ line whose rules something printed over. A
+// session loading a long chat can show the chat before it shows a box, and
+// that chat has ❯ lines with text on them. It is true for agents whose box
+// can't be read.
+func BoxShown(agent, pane string) bool {
+	if agent != "claude-code" {
+		return true
+	}
+	plain := ansiSeq.ReplaceAllString(pane, "")
+	box, ok := claudeInputBox(strings.Split(strings.TrimRight(plain, "\n"), "\n"))
+	return ok && (box.whole || squash(box.text) == "")
+}
+
 // UnsentDigest is the BoxDigest of the unsent text in a pane's input box. ok
 // is false when there is none, or the box can't be made out.
 func UnsentDigest(agent, pane string) (digest string, ok bool) {

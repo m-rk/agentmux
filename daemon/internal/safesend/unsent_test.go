@@ -37,3 +37,22 @@ func TestUnsentIn(t *testing.T) {
 		t.Error("a suggestion counts as unsent text")
 	}
 }
+
+func TestBoxShown(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, pane string
+		want              bool
+	}{
+		{"idle", "claude-code", claudeIdle, true},
+		{"busy", "claude-code", claudeBusy, true},
+		{"draft", "claude-code", claudeDraft, true},
+		{"broadcast over the box", "claude-code", wallIdle, true},
+		{"chat only", "claude-code", "❯ an old message\n⏺ and its answer\n", false},
+		{"blank", "claude-code", "\n\n", false},
+		{"another agent", "opencode", opencodeIdle, true},
+	} {
+		if got := BoxShown(tc.agent, tc.pane); got != tc.want {
+			t.Errorf("%s: got %v", tc.name, got)
+		}
+	}
+}

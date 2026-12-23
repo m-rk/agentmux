@@ -221,3 +221,81 @@ func TestStuckRecordHoldsNoText(t *testing.T) {
 		t.Fatalf("mode %v", st.Mode())
 	}
 }
+
+// TestSendWaitsForInputBox is AMUX-184: a session loading a long chat shows
+// the chat, and no input box, for a while. The message goes in once, after
+// the box shows; if it never does, the send is refused as busy.
+func TestSendWaitsForInputBox(t *testing.T) {
+	oldBox, oldStart := sendBoxWait, sendStartup
+	sendBoxWait, sendStartup = 3*time.Second, 0
+	t.Cleanup(func() { sendBoxWait, sendStartup = oldBox, oldStart })
+	for _, tc := range []struct {
+		name  string
+		after time.Duration
+		ok    bool
+	}{{"late", 2 * time.Second, true}, {"never", time.Hour, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &boxDaemon{started: time.Now(), boxAt: time.Now().Add(tc.after)}
+			env, addr := startBox(t, d)
+			audit := newAudit(t)
+			res := boxSend(env, addr, "one")
+			got := strings.Join(d.got(), "|")
+			if d.early != 0 {
+				t.Fatal("pasted with no input box on the screen")
+			}
+			if tc.ok {
+				if !res.OK || got != "one" || outcomes(audit()) != "delivered" {
+					t.Fatalf("res = %+v, submitted %q", res, got)
+				}
+				return
+			}
+			if res.Reason != safesend.ReasonBusy || !res.Retryable || got != "" || d.box != "" || outcomes(audit()) != "busy" {
+				t.Fatalf("res = %+v, submitted %q, box %q", res, got, d.box)
+			}
+		})
+	}
+}
+
+// TestNoBoxKeepsStuckRecord: a stuck message is still known for agentmux's
+// own after a look at the pane that found no input box.
+func TestNoBoxKeepsStuckRecord(t *testing.T) {
+	fastPresses(t)
+	old := sendBoxWait
+	sendBoxWait = time.Second
+	t.Cleanup(func() { sendBoxWait = old })
+	d := &boxDaemon{deaf: never}
+	env, addr := startBox(t, d)
+	boxSend(env, addr, "one")
+	d.mu.Lock()
+	d.deaf, d.started, d.boxAt = 0, time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	d.mu.Unlock()
+	if res := boxSend(env, addr, "two"); res.Reason != safesend.ReasonBusy {
+		t.Fatalf("res = %+v", res)
+	}
+	d.mu.Lock()
+	d.boxAt = time.Time{}
+	d.mu.Unlock()
+	res := boxSend(env, addr, "two")
+	if got := strings.Join(d.got(), "|"); !res.OK || got != "one|two" {
+		t.Fatalf("res = %+v, submitted %q", res, got)
+	}
+}
+
+// TestNewSessionGetsMoreEnters: a session under sendYoung old may still be
+// loading, so Enter is repeated for longer.
+func TestNewSessionGetsMoreEnters(t *testing.T) {
+	fastPresses(t)
+	for _, tc := range []struct {
+		age time.Duration
+		ok  bool
+	}{{time.Minute, true}, {3 * time.Minute, false}} {
+		d := &boxDaemon{started: time.Now().Add(-tc.age), deaf: sendPresses + 4}
+		env, addr := startBox(t, d)
+		if res := boxSend(env, addr, "one"); res.OK != tc.ok || !tc.ok && res.Reason != safesend.ReasonStuck {
+			t.Fatalf("age %s: res = %+v after %d more Enters", tc.age, res, d.enters)
+		}
+	}
+	if last := time.Duration(sendYoungPresses) * 2 * time.Second; last != 30*time.Second {
+		t.Fatalf("the last Enter comes after %s", last)
+	}
+}

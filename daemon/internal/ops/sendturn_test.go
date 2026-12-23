@@ -33,7 +33,9 @@ type boxDaemon struct {
 	deaf      int    // how many more Enters are ignored
 	label     string // shown in place of the box's text, if set
 	started   time.Time
-	enters    int // presses after a paste's own
+	boxAt     time.Time // until then the pane shows a chat and no input box
+	early     int       // pastes that came before boxAt
+	enters    int       // presses after a paste's own
 	box       string
 	busyUntil time.Time
 	submitted []string
@@ -56,6 +58,9 @@ func (d *boxDaemon) ViewPane(context.Context, *pb.ViewPaneRequest) (*pb.ViewPane
 	if time.Now().Before(d.busyUntil) {
 		footer += " · esc to interrupt"
 	}
+	if time.Now().Before(d.boxAt) {
+		return &pb.ViewPaneResponse{Content: "❯ an old message in the chat\n⏺ and its answer\n"}, nil
+	}
 	box := strings.ReplaceAll(d.box, "\n", "\n  ")
 	if d.label != "" && box != "" {
 		box = d.label
@@ -71,6 +76,9 @@ func (d *boxDaemon) SendText(_ context.Context, req *pb.SendTextRequest) (*pb.Se
 	time.Sleep(50 * time.Millisecond) // finding the pane
 	d.mu.Lock()
 	d.box += req.Text
+	if time.Now().Before(d.boxAt) {
+		d.early++
+	}
 	d.mu.Unlock()
 	if d.pasted != nil {
 		d.pasted <- struct{}{}

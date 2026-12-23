@@ -271,9 +271,14 @@ Each phase is shippable and useful alone.
      when the session is seen starting a turn within `-confirm` (15 s).
      Nothing is typed into a session until it has been up for 10 s, since
      one that has just started draws its input box before it listens to it.
+     Nothing is pasted into a Claude Code session until its input box is on
+     the screen: one that is loading a long chat may not show it for a
+     while. A send waits up to 30 s for it, or `-wait` if that is longer,
+     then refuses as `busy`.
    - A Claude Code send is only reported as delivered once its text has left
      the input box. While the box holds exactly that text, Enter is pressed
-     again every 2 s, up to four times. If it still won't go, the send (or
+     again every 2 s, up to four times, or for 30 s in a session under 2
+     minutes old. If it still won't go, the send (or
      `sessions run`) is refused as `stuck`, with `stuck_sha256` naming the
      message by its hash in the audit log. The next send that finds exactly
      that message in the box submits it before anything else: if it is the

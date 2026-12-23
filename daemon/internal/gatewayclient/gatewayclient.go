@@ -31,7 +31,7 @@ const (
 	CreateTimeout = 3 * time.Minute
 	// SendMargin is added to a send's wait+confirm for the round trip and the
 	// server's own checks.
-	SendMargin = time.Minute
+	SendMargin = 90 * time.Second
 	// MaxResponseBytes caps what is read from a gateway reply.
 	MaxResponseBytes = 16 << 20
 	// DialTimeout bounds connecting to a gateway. A host that is off the

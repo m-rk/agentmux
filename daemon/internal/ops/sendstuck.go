@@ -17,6 +17,13 @@ var (
 	// sendPresses is how many more are tried after the paste's own.
 	sendPressWait = 2 * time.Second
 	sendPresses   = 4
+	// sendYoung is how long a session counts as new: it may be loading a long
+	// chat, and gets sendYoungPresses in place of sendPresses.
+	sendYoung        = 2 * time.Minute
+	sendYoungPresses = 15
+	// sendBoxWait is how long a send waits, at least, for a Claude Code
+	// session to show its input box.
+	sendBoxWait = 30 * time.Second
 	// sendStartup is how old a session must be before it is typed into. One
 	// that has just started draws an empty input box a while before it
 	// listens to it.
@@ -85,9 +92,14 @@ type paneClient interface {
 // input box. It only presses while the box holds that message and nothing
 // else. It returns what the box held in the end, and the last pane seen;
 // after an error that is what it last held. lastEnter is when Enter was last
-// pressed, zero if long ago. The caller holds the session's input.
-func pressUntilSent(ctx context.Context, c paneClient, instance string, lastEnter time.Time, look func(pane string) safesend.Unsent) (held safesend.Unsent, pane string) {
+// pressed, zero if long ago; started is when the session started. The caller
+// holds the session's input.
+func pressUntilSent(ctx context.Context, c paneClient, instance string, started, lastEnter time.Time, look func(pane string) safesend.Unsent) (held safesend.Unsent, pane string) {
 	held = safesend.UnsentUnclear
+	presses := sendPresses
+	if time.Since(started) < sendYoung {
+		presses = sendYoungPresses
+	}
 	for tries := 0; ; {
 		v, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
@@ -99,7 +111,7 @@ func pressUntilSent(ctx context.Context, c paneClient, instance string, lastEnte
 			return held, pane
 		}
 		if time.Since(lastEnter) >= sendPressWait {
-			if tries == sendPresses {
+			if tries == presses {
 				return held, pane
 			}
 			tries++
