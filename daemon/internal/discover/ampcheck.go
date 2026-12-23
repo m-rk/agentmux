@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -89,6 +90,7 @@ func checkErrorMessage(raw json.RawMessage, message string) string {
 }
 
 var (
+	reasonKey    = regexp.MustCompile(`(?i)\b(bearer\s+\S+|(sk|pk|rk)[-_][A-Za-z0-9_-]{6,})`)
 	reasonURL    = regexp.MustCompile(`(?i)\bhttps?://\S+`)
 	reasonEmail  = regexp.MustCompile(`[\w.+-]+@[\w-]+(\.[\w-]+)+`)
 	reasonID     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[A-Za-z0-9_-]{32,}\b`)
@@ -101,7 +103,10 @@ var (
 // included" or "deprecated, use another") and drops what could identify
 // the account: links, email addresses and long ids. It is short enough
 // for one line.
-func CleanReason(s string) string {
+func CleanReason(s string) string { return cleanReason(s, 160) }
+
+func cleanReason(s string, max int) string {
+	s = reasonKey.ReplaceAllString(s, "")
 	s = reasonURL.ReplaceAllString(s, "")
 	s = reasonEmail.ReplaceAllString(s, "")
 	s = reasonID.ReplaceAllString(s, "")
@@ -109,10 +114,79 @@ func CleanReason(s string) string {
 	s = reasonSee.ReplaceAllString(s, "")
 	s = reasonStatus.ReplaceAllString(s, "")
 	s = strings.TrimRight(strings.TrimSpace(s), " .,:;")
-	if len(s) > 160 {
-		s = strings.TrimSpace(s[:157]) + "..."
+	if len(s) > max {
+		s = strings.TrimSpace(s[:max-3]) + "..."
 	}
 	return s
+}
+
+var (
+	saidErrorName = regexp.MustCompile(`^(?:[A-Za-z_]*(?:Error|Exception)|error):\s*`)
+	// A sentence ends at . ! or ? followed by a space or the end, so a
+	// version number ("mdl-5.4") stays whole.
+	saidSentence = regexp.MustCompile(`(?s).+?(?:[.!?](?:\s+|$)|$)`)
+)
+
+// SaidReason is a runner's own error text (probe.Failure.Said) made fit
+// to show: the message out of a JSON error, without the error's type name
+// ("AI_APICallError:"), without any sentence that pointed at a link, and
+// cleaned as CleanReason does, a little longer so a fix ("create a new
+// key...", "sign in again") still fits. "" when nothing readable is left.
+func SaidReason(said string) string {
+	var msgs []string
+	for _, l := range strings.Split(said, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		var v any
+		if json.Unmarshal([]byte(l), &v) == nil {
+			if m := firstMessage(v); m != "" {
+				msgs = append(msgs, m)
+			}
+			continue
+		}
+		msgs = append(msgs, l)
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	s := saidErrorName.ReplaceAllString(msgs[0], "")
+	var keep []string
+	for _, sent := range saidSentence.FindAllString(s, -1) {
+		if !reasonURL.MatchString(sent) && strings.TrimSpace(sent) != "" {
+			keep = append(keep, strings.TrimSpace(sent))
+		}
+	}
+	return cleanReason(strings.Join(keep, " "), 240)
+}
+
+// firstMessage is the first "message" string in a decoded JSON value,
+// looking at an object's own message before its children's.
+func firstMessage(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		if m, ok := x["message"].(string); ok && strings.TrimSpace(m) != "" {
+			return m
+		}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if m := firstMessage(x[k]); m != "" {
+				return m
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if m := firstMessage(e); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
 }
 
 // Close archives the check thread, if one was made.

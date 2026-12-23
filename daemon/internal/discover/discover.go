@@ -84,6 +84,9 @@ type Report struct {
 	// ModelProposals are the provider-first batches and retires
 	// (AMUX-171).
 	ModelProposals []ModelProposal `json:"model_proposals,omitempty"`
+	// Payers say who pays for each provider the config gives no billing
+	// for, and why discovery thinks so (AMUX-174), one line each.
+	Payers []string `json:"payers,omitempty"`
 	// Errors are listings that failed, in plain words.
 	Errors []string `json:"errors,omitempty"`
 }

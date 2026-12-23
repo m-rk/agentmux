@@ -284,3 +284,17 @@ func TestUsageEventSkipsTokenlessTries(t *testing.T) {
 		t.Errorf("event = %+v", ev)
 	}
 }
+
+// Said keeps the runner's own error for a caller to clean (discovery says
+// what fixes a refused sign-in); Words stays the fixed phrase.
+func TestJudgeKeepsWhatTheRunnerSaid(t *testing.T) {
+	out := []byte(`{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"This API key has expired. Create a new API key and replace it.","statusCode":401}}}` + "\n")
+	f := Judge(Parse("opencode", out).Err, &exec.ExitError{}, false, "")
+	if f == nil || f.Kind != catalogue.ErrKindAuth || !strings.Contains(f.Said, "This API key has expired") || strings.Contains(f.Words, "expired") {
+		t.Errorf("failure = %+v", f)
+	}
+	f = Judge(&Failure{}, nil, false, "INFO starting\nError: login expired, sign in again\n")
+	if f == nil || f.Said != "Error: login expired, sign in again" {
+		t.Errorf("stderr's last line: %+v", f)
+	}
+}

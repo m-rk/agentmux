@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -88,6 +89,18 @@ type TestState struct {
 	// OutOfFuel is the day (YYYY-MM-DD) a provider last answered out of
 	// fuel; it is not tested again that day.
 	OutOfFuel map[string]string `json:"out_of_fuel,omitempty"`
+	// SignIn is each refused sign-in the last search found, by
+	// "<provider> <runner>", in the runner's own words cleaned of anything
+	// private (AMUX-174), so a dry run can name it. A later pass there
+	// clears it.
+	SignIn map[string]SignInFailure `json:"sign_in,omitempty"`
+}
+
+// SignInFailure is one refused sign-in: what the runner said (or, when it
+// said nothing usable, what fixes it) and when.
+type SignInFailure struct {
+	Words string `json:"words"`
+	At    string `json:"at"`
 }
 
 // LoadTestState reads the state; a missing or unreadable file is empty.
@@ -110,6 +123,9 @@ func LoadTestState(path string) TestState {
 	}
 	if st.OutOfFuel == nil {
 		st.OutOfFuel = map[string]string{}
+	}
+	if st.SignIn == nil {
+		st.SignIn = map[string]SignInFailure{}
 	}
 	return st
 }
@@ -149,7 +165,8 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 	today := env.Now().UTC().Format("2006-01-02")
 	now := env.Now().UTC().Format(time.RFC3339)
 	var all []found
-	judged := map[string]bool{} // providers whose full list was read
+	judged := map[string]bool{}   // providers whose full list was read
+	var signIns map[string]string // provider -> how OpenCode signs in to it
 	if env.Installed(catalogue.RunnerClaudeCode) {
 		all = append(all, claudeModels(ctx, env.Env, cfg, rep)...)
 	}
@@ -164,6 +181,7 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 		for p := range provs {
 			judged[p] = true
 		}
+		signIns = opencodeSignIns(ctx, env.Env, f)
 	}
 	var conns []ampproviders.Connection
 	if env.Installed(catalogue.RunnerAmp) {
@@ -173,7 +191,16 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 	}
 
 	merged := mergeFound(all)
-	billing := providerBilling(cfg, merged)
+	billing := providerBilling(cfg, merged, signIns)
+	for _, p := range sortedKeys(billing) {
+		if b := billing[p]; b.why != "" && !providerConfigured(cfg, p) {
+			who := b.billing
+			if who == "" {
+				who = "unknown"
+			}
+			rep.Payers = append(rep.Payers, fmt.Sprintf("%s: %s (%s)", p, who, b.why))
+		}
+	}
 	have := map[string]catalogue.ModelConfig{}
 	for _, m := range cfg.Models {
 		have[m.ID()] = m
@@ -195,7 +222,8 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 		}
 		migrateTest(st, f)
 	}
-	testModels(ctx, env, merged, billing, conns, st, today, now, rep)
+	forgetSignInFailures(st)
+	refused := testModels(ctx, env, merged, billing, signIns, conns, st, today, now, rep)
 	for _, f := range merged {
 		summarize(st, f)
 	}
@@ -265,6 +293,9 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 			continue
 		}
 		mp.Reason = fmt.Sprintf("%d model(s) from %s", len(mp.Models), p)
+		if refused[p] != "" {
+			mp.Reason += "; more wait for a test until its sign-in on " + refused[p] + " is fixed"
+		}
 		out = append(out, *mp)
 	}
 	// A configured model its provider no longer lists is marked, not
@@ -274,7 +305,9 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 		listed[f.cfg.ID()] = true
 	}
 	for _, m := range cfg.Models {
-		if judged[m.Provider] && !listed[m.ID()] && m.Unavailable == "" {
+		// A refused sign-in can shorten what a runner lists, so it is
+		// never grounds for a removal (AMUX-174).
+		if judged[m.Provider] && refused[m.Provider] == "" && !listed[m.ID()] && m.Unavailable == "" {
 			out = append(out, ModelProposal{ID: m.ID(), Kind: KindRetireModel, Provider: m.Provider,
 				Reason: m.Provider + " no longer lists " + m.Model})
 		}
@@ -286,9 +319,13 @@ func testOf(f *probe.Failure, now string) catalogue.ModelTest {
 	if f == nil {
 		return catalogue.ModelTest{OK: true, At: now}
 	}
-	// The provider's own reason when there is one (AMUX-175), cleaned of
-	// anything that could identify the account.
-	why := CleanReason(f.Words)
+	// The provider's own reason when there is one (AMUX-175): what the
+	// runner said (AMUX-174), else the check's words, cleaned of anything
+	// that could identify the account.
+	why := SaidReason(f.Said)
+	if why == "" {
+		why = CleanReason(f.Words)
+	}
 	if why == "" {
 		why = failWords(f)
 	}
@@ -302,8 +339,10 @@ func testOf(f *probe.Failure, now string) catalogue.ModelTest {
 // DailyTests a day. A provider that answers out of fuel, or whose hourly
 // probe last did, is left for the day. A runner whose sign-in fails is
 // left for that provider until the next search, so one expired key costs
-// one test, not one per model.
-func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[string]billingGuess, conns []ampproviders.Connection, st *TestState, today, now string, rep *Report) {
+// one test, not one per model. It returns, for each provider whose
+// sign-in was refused, the runners that refused it.
+func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[string]billingGuess, signIns map[string]string, conns []ampproviders.Connection, st *TestState, today, now string, rep *Report) map[string]string {
+	refused := map[string]string{}
 	ampStopped := false
 	quotaDown := map[string]bool{}
 	for _, h := range env.Health {
@@ -381,9 +420,15 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 				}
 				if a.Err != nil && a.Err.Kind == catalogue.ErrKindAuth && r.Runner != catalogue.RunnerAmp {
 					signInFailed[r.Runner] = true
-					rep.Errors = append(rep.Errors, fmt.Sprintf("%s on %s: sign-in failed (%s); its tests there wait for the next search", p, r.Runner, failWords(a.Err)))
+					words := signInWords(a.Err, r.Runner, signIns[p])
+					st.SignIn[p+" "+r.Runner] = SignInFailure{Words: words, At: now}
+					refused[p] = joinRunner(refused[p], r.Runner)
+					rep.Errors = append(rep.Errors, fmt.Sprintf("%s on %s: sign-in failed: %s. Its tests there wait for the next search.", p, r.Runner, words))
 					unfinished[r.Runner] = true
 					continue // a sign-in failure says nothing about the model
+				}
+				if a.Err == nil {
+					delete(st.SignIn, p+" "+r.Runner)
 				}
 				st.Routes[key] = testOf(a.Err, now)
 			}
@@ -402,6 +447,54 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 			}
 		}
 	}
+	return refused
+}
+
+func joinRunner(have, runner string) string {
+	if have == "" {
+		return runner
+	}
+	return have + ", " + runner
+}
+
+// forgetSignInFailures drops route failures saved as a refused sign-in
+// before AMUX-175 stopped saving them: a sign-in says nothing about a
+// model, so those routes are tested again rather than kept out.
+func forgetSignInFailures(st *TestState) {
+	for k, t := range st.Routes {
+		if !t.OK && (t.Reason == catalogue.ErrKindAuth || t.Reason == authWords) {
+			delete(st.Routes, k)
+		}
+	}
+}
+
+// authWords is probe.Classify's phrase for a refused sign-in.
+var authWords = func() string {
+	if f := probe.Classify("401"); f != nil && f.Kind == catalogue.ErrKindAuth {
+		return f.Words
+	}
+	return ""
+}()
+
+// signInWords says why a runner's sign-in was refused and what fixes it,
+// in the runner's own words when it gave any (OpenCode's say whether to
+// replace a key or sign in again), cleaned of anything private; else
+// what fixes it for that kind of sign-in.
+func signInWords(f *probe.Failure, runner, kind string) string {
+	if s := SaidReason(f.Said); s != "" {
+		return s
+	}
+	switch {
+	case runner == catalogue.RunnerOpencode && kind == signInAPIKey:
+		return "its API key was refused; replace the key (opencode auth login)"
+	case runner == catalogue.RunnerOpencode:
+		return "the sign-in was refused; sign in again (opencode auth login)"
+	case runner == catalogue.RunnerCodex:
+		return "the sign-in was refused; sign in again (codex login)"
+	case runner == catalogue.RunnerClaudeCode:
+		return "the sign-in was refused; sign in again (agentmux auth login)"
+	}
+	return failWords(f)
 }
 
 // migrateTest carries a pass saved before routes were tested on their
@@ -467,7 +560,7 @@ type billingGuess struct{ billing, why string }
 
 // providerBilling is each provider's billing: the config's, else a guess
 // from what the listings show.
-func providerBilling(cfg catalogue.Config, merged []found) map[string]billingGuess {
+func providerBilling(cfg catalogue.Config, merged []found, signIns map[string]string) map[string]billingGuess {
 	out := map[string]billingGuess{}
 	for _, p := range cfg.Providers {
 		if p.Billing != "" {
@@ -493,6 +586,12 @@ func providerBilling(cfg catalogue.Config, merged []found) map[string]billingGue
 			out[p] = billingGuess{catalogue.BillingSubscription, "the runner's own subscription sign-in"}
 		case ampBilled[p] != "":
 			out[p] = billingGuess{ampBilled[p], "Amp connects it as a subscription"}
+		case signIns[p] == signInOAuth:
+			// OpenCode's docs say of a plan's sign-in that "usage counts
+			// against your plan, so these models show no cost".
+			out[p] = billingGuess{catalogue.BillingSubscription, "OpenCode signs in to it with OAuth, a plan's login, so use counts against the plan"}
+		case signIns[p] == signInAPIKey:
+			out[p] = billingGuess{catalogue.BillingPerUse, "OpenCode signs in to it with an API key, billed per use"}
 		case perUse[p]:
 			out[p] = billingGuess{catalogue.BillingPerUse, "its models list a price per use"}
 		default:
@@ -647,14 +746,26 @@ type OpencodeModel struct {
 // ParseOpencodeVerbose reads `opencode models --verbose`: a provider/model
 // line followed by that model's JSON object, for each model.
 func ParseOpencodeVerbose(b []byte) []OpencodeModel {
+	out, _ := parseOpencodeVerbose(b)
+	return out
+}
+
+// parseOpencodeVerbose is ParseOpencodeVerbose, also saying whether the
+// output ended where a model's entry ends: one cut off mid-entry (or
+// after a name with no entry) is a listing that came back short.
+func parseOpencodeVerbose(b []byte) ([]OpencodeModel, bool) {
 	var out []OpencodeModel
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	var obj strings.Builder
 	depth := 0
+	named := false // a provider/model line waits for its entry
 	for sc.Scan() {
 		line := sc.Text()
 		if depth == 0 && !strings.HasPrefix(strings.TrimSpace(line), "{") {
+			if strings.TrimSpace(line) != "" {
+				named = true
+			}
 			continue
 		}
 		obj.WriteString(line)
@@ -667,23 +778,154 @@ func ParseOpencodeVerbose(b []byte) []OpencodeModel {
 			}
 			obj.Reset()
 			depth = 0
+			named = false
+		}
+	}
+	return out, depth == 0 && !named
+}
+
+var effortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// opencodeList reads OpenCode's models for opencodeModels: the models,
+// whether the list is known to be whole, and whether anything was read.
+func opencodeList(ctx context.Context, env Env, rep *Report) ([]OpencodeModel, bool, bool) {
+	var names []string
+	if b, err := env.Output(ctx, catalogue.RunnerOpencode, "models"); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); strings.Contains(l, "/") && !strings.ContainsAny(l, " {}") {
+				names = append(names, l)
+			}
+		}
+	}
+	got := map[string]OpencodeModel{}
+	var order []string
+	read := func() (bool, bool) {
+		b, err := env.Output(ctx, catalogue.RunnerOpencode, "models", "--verbose")
+		if err != nil {
+			return false, false
+		}
+		ms, whole := parseOpencodeVerbose(b)
+		for _, m := range ms {
+			k := m.ProviderID + "/" + m.ID
+			if _, ok := got[k]; !ok {
+				order = append(order, k)
+			}
+			got[k] = m
+		}
+		return whole, true
+	}
+	missing := func() []string {
+		var out []string
+		for _, n := range names {
+			if _, ok := got[n]; !ok {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	whole, ok := read()
+	if !ok && len(names) == 0 {
+		return nil, false, false
+	}
+	if !whole || len(missing()) > 0 {
+		w2, ok2 := read()
+		whole = whole || w2
+		ok = ok || ok2
+	}
+	short := missing()
+	for _, n := range short {
+		p, id, _ := strings.Cut(n, "/")
+		got[n] = OpencodeModel{ID: id, ProviderID: p}
+		order = append(order, n)
+	}
+	if len(short) > 0 {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("opencode: its detailed model list came back cut short twice; %d model(s) are listed by name only", len(short)))
+	}
+	out := make([]OpencodeModel, 0, len(order))
+	for _, k := range order {
+		out = append(out, got[k])
+	}
+	// The names make the list whole whatever the details did; without
+	// them, only a detailed list that ended cleanly is.
+	complete := len(names) > 0 || whole
+	if !complete {
+		rep.Errors = append(rep.Errors, "opencode: its model list came back cut short; nothing is proposed for retiring from it")
+	}
+	return out, complete, true
+}
+
+// How OpenCode signs in to a provider, from `opencode auth list`.
+const (
+	signInOAuth  = "oauth"
+	signInAPIKey = "api"
+)
+
+// opencodeSignIns reads how OpenCode signs in to each provider it lists,
+// from `opencode auth list`: one "<provider name> <kind>" line each. Only
+// those two words are read; the list never shows a key, and anything else
+// on a line is dropped. Names are matched to the provider ids found by
+// letters and digits alone ("Sub Go" is sub-go).
+func opencodeSignIns(ctx context.Context, env Env, models []found) map[string]string {
+	b, err := env.Output(ctx, catalogue.RunnerOpencode, "auth", "list")
+	if err != nil {
+		return nil
+	}
+	ids := map[string]string{}
+	for _, f := range models {
+		ids[alnum(f.cfg.Provider)] = f.cfg.Provider
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(ansiCodes.ReplaceAllString(string(b), ""), "\n") {
+		_, rest, ok := strings.Cut(l, "●")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) < 2 {
+			continue
+		}
+		kind := strings.ToLower(fields[len(fields)-1])
+		if kind != signInOAuth && kind != signInAPIKey {
+			continue
+		}
+		if id := ids[alnum(strings.Join(fields[:len(fields)-1], ""))]; id != "" {
+			out[id] = kind
 		}
 	}
 	return out
 }
 
-var effortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+var ansiCodes = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
+func alnum(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// opencodeModels lists every model OpenCode can reach. Its detailed list
+// is large and has come back cut short (AMUX-174: one search saw 35 of a
+// provider's 57 models, the ones listed last missing), so it is checked
+// against the short list of names, which is small: when they disagree,
+// or an entry is cut off, the detailed list is read once more, and any
+// model still missing is listed by name alone. A provider is only judged
+// (its missing models proposed for retiring) when the whole list was read.
 func opencodeModels(ctx context.Context, env Env, rep *Report) ([]found, map[string]bool) {
-	b, err := env.Output(ctx, catalogue.RunnerOpencode, "models", "--verbose")
-	if err != nil {
+	models, complete, ok := opencodeList(ctx, env, rep)
+	if !ok {
 		rep.Errors = append(rep.Errors, "opencode: listing models failed")
 		return nil, nil
 	}
 	provs := map[string]bool{}
 	var out []found
-	for _, om := range ParseOpencodeVerbose(b) {
-		provs[om.ProviderID] = true
+	for _, om := range models {
+		if complete {
+			provs[om.ProviderID] = true
+		}
 		if om.Status == "deprecated" {
 			continue
 		}
@@ -831,6 +1073,12 @@ func DryRun(ctx context.Context, env Env, cfg catalogue.Config, prev Report, st 
 			return "", notRun
 		},
 	}, cfg, &st, &rep)
+	// A dry run tests nothing, so a refused sign-in is the last search's.
+	for _, k := range sortedKeys(st.SignIn) {
+		s := st.SignIn[k]
+		p, runner, _ := strings.Cut(k, " ")
+		rep.Errors = append(rep.Errors, fmt.Sprintf("%s on %s: sign-in failed at the last search (%s): %s", p, runner, s.At, s.Words))
+	}
 	seen := map[string]bool{}
 	for _, c := range would {
 		if !seen[c] {

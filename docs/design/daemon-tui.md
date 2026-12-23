@@ -229,7 +229,10 @@ schedule, and while one reinstalls it the binary is briefly missing:
 `claude` fails for every other session and shell for up to a minute, and
 two sessions updating at once race each other. So every instance's pane
 starts with `DISABLE_AUTOUPDATER=1`, set after any stored launch variables
-so one of the same name can't undo it. Claude Code's docs say this stops
+so one of the same name can't undo it. Every other `claude` agentmux
+starts, such as a probe, a review or an auth check, gets it too: Claude
+Code checks for updates on startup, and its docs don't exempt `claude -p`.
+Claude Code's docs say this stops
 only the background check; `claude update` still works. The nightly update
 is then the only thing that updates, one instance at a time under the npm
 lock. Nothing is stored for this, so an instance made earlier picks it up at

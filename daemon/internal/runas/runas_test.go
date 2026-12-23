@@ -234,3 +234,42 @@ func TestLookPathRetryGivesUpAndSkipsOtherNames(t *testing.T) {
 		t.Fatalf("non-claude name retried: got %q sleeps %d", got, sleeps)
 	}
 }
+
+// Every claude agentmux starts has its own updater off, the last word
+// over an inherited value; other binaries get nothing added.
+func TestClaudeRunsHaveUpdaterOff(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("DISABLE_AUTOUPDATER", "0")
+	localBin := filepath.Join(dir, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeExecutable(t, localBin, "claude")
+	makeExecutable(t, localBin, "probetool")
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := func(env []string) string {
+		v := ""
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "DISABLE_AUTOUPDATER=") {
+				v = kv
+			}
+		}
+		return v
+	}
+	for name, cmd := range map[string]interface{ Environ() []string }{
+		"CurrentUserCommand":        CurrentUserCommand("claude", "-p", "hi"),
+		"CurrentUserCommandContext": CurrentUserCommandContext(context.Background(), "claude", "-p", "hi"),
+		"Command":                   Command(me.Username, "claude", "update"),
+	} {
+		if got := last(cmd.Environ()); got != claudeUpdaterOff {
+			t.Errorf("%s(claude): last DISABLE_AUTOUPDATER = %q, want %q", name, got, claudeUpdaterOff)
+		}
+	}
+	if got := last(CurrentUserCommand("probetool").Environ()); got != "DISABLE_AUTOUPDATER=0" {
+		t.Errorf("probetool: DISABLE_AUTOUPDATER = %q, want the inherited value untouched", got)
+	}
+}

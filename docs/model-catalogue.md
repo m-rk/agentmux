@@ -185,9 +185,21 @@ them as one batch per provider:
 Accept a whole provider with `agentmux models accept models:<provider>`,
 or single models by id (`provider/model`). A batch for a provider the
 config doesn't have adds its entry too, with billing filled in from what
-discovery could tell (`per-use` when its models list a price, empty for
-unknown), so its models come in off. A configured model that a provider
-no longer lists is proposed as `retire`, which marks it `unavailable`.
+discovery could tell, so its models come in off. For a provider opencode
+reaches, how opencode signs in to it (`opencode auth list`) says who pays:
+OAuth is a plan's login, so use counts against the plan (opencode's docs
+say this of a plan's sign-in), and an API key is `per-use`. Otherwise it
+is `per-use` when its models list a price, and empty for unknown. Each
+report says who pays for every provider the config gives no billing for,
+and why. A configured model that a provider no longer lists is proposed
+as `retire`, which marks it `unavailable`, but never after that
+provider's sign-in was refused in the same run.
+
+opencode's detailed model list is large and has come back cut short, the
+models listed last missing. Discovery checks it against opencode's short
+list of names and reads it again when the two disagree; a model still
+missing is listed by name alone. When neither list could be read whole,
+nothing is proposed for retiring from it.
 
 Only subscription providers are test-run, since a test on anything else
 would be billed. Each route is tested on its own (AMUX-175): a model is
@@ -207,7 +219,12 @@ later search. A provider that answers out of fuel, or that the hourly
 probe last found out of fuel, is left alone for the rest of the day. A
 runner whose sign-in fails is left for that provider until the next
 search, so an expired key costs one test, and the failure is not held
-against the models. opencode tests run with the user's normal opencode
+against the models: they wait for a test, and the provider's batch says
+so. The error says what fixes it, in the runner's own words where it gave
+any (such as opencode saying to create a new key and that signing in
+again won't renew it), with links and anything that could identify the
+account removed; it is kept in the results, so a dry run names it too.
+opencode tests run with the user's normal opencode
 data, so the sign-in is never copied or moved. Each test runs in an empty
 folder, and the one session it made is deleted afterwards. A failed test
 keeps the provider's own reason (such as a model not included in a plan,
@@ -227,7 +244,8 @@ Results are kept in `~/.local/state/agentmux/model-tests.json`:
              "subco/example-2 amp": {"ok": true, "at": "..."}},
   "amp_routes": {"example-lab/example-2": {"connection": "model_provider_subco", "at": "..."}},
   "first_pass": {"subco amp": "2026-06-01T00:00:00Z"},
-  "out_of_fuel": {"subco": "2026-06-02"}
+  "out_of_fuel": {"subco": "2026-06-02"},
+  "sign_in": {"subco opencode": {"words": "This API key has expired. Create a new API key...", "at": "..."}}
 }
 ```
 

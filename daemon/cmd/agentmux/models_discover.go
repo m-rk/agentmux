@@ -122,6 +122,9 @@ func printDryRun(w io.Writer, rep discover.Report) {
 			fmt.Fprintf(w, "  skipped %s: %s\n", s.Model, strings.TrimPrefix(s.Why, "skipped: "))
 		}
 	}
+	for _, p := range rep.Payers {
+		fmt.Fprintln(w, "  who pays: "+p)
+	}
 	for _, e := range rep.Errors {
 		fmt.Fprintln(w, "  error: "+e)
 	}
@@ -183,10 +186,11 @@ func runnerOutput(ctx context.Context, runner string, args ...string) ([]byte, e
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	// stdout comes back with a failure too: a failed Amp check exits 1
+	// with the provider's reason in its JSON answer (AMUX-174), which was
+	// lost when only a clean exit's output was kept.
+	err = cmd.Run()
+	return out.Bytes(), err
 }
 
 func printDiscoverReport(w io.Writer, rep discover.Report) {
@@ -235,6 +239,9 @@ func printDiscoverReport(w io.Writer, rep discover.Report) {
 	}
 	for _, s := range rep.Seen {
 		fmt.Fprintf(w, "  seen    %s %s: %s\n", s.Runner, s.Model, s.Why)
+	}
+	for _, p := range rep.Payers {
+		fmt.Fprintf(w, "  payer   %s\n", p)
 	}
 	for _, v := range rep.Runners {
 		switch {

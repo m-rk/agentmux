@@ -171,17 +171,30 @@ func Judge(parsed *Failure, runErr error, timedOut bool, stderr string) *Failure
 		return nil // the reply was OK, whatever the exit status
 	}
 	text := parsed.Words + "\n" + stderr
+	said := saidOf(parsed.Words, stderr)
 	if f := Classify(text); f != nil {
+		f.Said = said
 		return f
 	}
 	var ee *exec.ExitError
 	if errors.As(runErr, &ee) {
-		return &Failure{Kind: catalogue.ErrKindOther, Words: fmt.Sprintf("runner exited with status %d", ee.ExitCode())}
+		return &Failure{Kind: catalogue.ErrKindOther, Words: fmt.Sprintf("runner exited with status %d", ee.ExitCode()), Said: said}
 	}
 	if runErr != nil {
-		return &Failure{Kind: catalogue.ErrKindOther, Words: "runner could not start"}
+		return &Failure{Kind: catalogue.ErrKindOther, Words: "runner could not start", Said: said}
 	}
-	return &Failure{Kind: catalogue.ErrKindOther, Words: "reply was not OK"}
+	return &Failure{Kind: catalogue.ErrKindOther, Words: "reply was not OK", Said: said}
+}
+
+// saidOf is the runner's own error text for Failure.Said: the error its
+// output carried, else the last line of stderr (where a runner's log
+// lines come first and its error last).
+func saidOf(parsed, stderr string) string {
+	if s := strings.TrimSpace(parsed); s != "" {
+		return s
+	}
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 var classes = []struct {

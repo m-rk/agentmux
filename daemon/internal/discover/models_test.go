@@ -71,6 +71,19 @@ func newModelFake() *modelFake {
 
 func (f *modelFake) modelEnv() ModelEnv {
 	env := f.env()
+	// OpenCode's short list of names is the detailed list's names, unless
+	// a test set its own.
+	output := env.Output
+	env.Output = func(ctx context.Context, runner string, args ...string) ([]byte, error) {
+		if runner == catalogue.RunnerOpencode && strings.Join(args, " ") == "models" && f.outputs["opencode models"] == newFake().outputs["opencode models"] {
+			var names []string
+			for _, m := range ParseOpencodeVerbose([]byte(f.outputs["opencode models --verbose"])) {
+				names = append(names, m.ProviderID+"/"+m.ID)
+			}
+			return []byte(strings.Join(names, "\n") + "\n"), nil
+		}
+		return output(ctx, runner, args...)
+	}
 	try := env.Try
 	env.Try = func(ctx context.Context, t probe.Target) probe.Attempt {
 		if t.Model == f.quotaAt {
@@ -637,5 +650,218 @@ func TestRunModelsMigratesModelTests(t *testing.T) {
 	// The Amp route of new-1 is still checked on its own.
 	if !strings.Contains(strings.Join(f.ampCalls, ","), "lab/new-1") {
 		t.Errorf("amp route not checked: %v", f.ampCalls)
+	}
+}
+
+// The expired key from the AMUX-174 search, in OpenCode's JSON error event.
+const expiredKeyError = `{"name":"APIError","data":{"message":"AI_APICallError: This API key has expired. Create a new API key in Sub Console and replace it in your client or secret store. Signing in again will not renew this key. Manage your API keys at https://example.invalid/keys","statusCode":401}}`
+
+// An expired key: the error says what fixes it in the runner's own words
+// (without the link), the state keeps it for a dry run to name, the
+// provider's other models wait instead of being dropped, and a model it
+// no longer lists is not proposed for retiring on the strength of it.
+func TestRunModelsExpiredKey(t *testing.T) {
+	f := newModelFake()
+	f.outputs["opencode models --verbose"] = ocEntry("subgo", "kept-1", 0) + ocEntry("subgo", "a", 0) + ocEntry("subgo", "b", 0)
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[{"id":"lab/a"}]}`
+	f.outputs["amp config model-providers list --json"] = `[{"type":"model_provider_subgo","active":true,"priority":0,"config":{"modelMapping":"lab/a -> a"}}]`
+	f.outputs["opencode auth list"] = "┌  Credentials ~/.local/share/opencode/auth.json\n│\n●  Subgo api\n│\n└  1 credentials\n"
+	f.ampConn = map[string]string{"lab/a": "model_provider_subgo"}
+	env := f.modelEnv()
+	env.Try = func(_ context.Context, tg probe.Target) probe.Attempt {
+		if tg.Runner != catalogue.RunnerOpencode {
+			return probe.Attempt{}
+		}
+		return probe.Attempt{Err: probe.Judge(probe.Parse("opencode", []byte(`{"type":"error","error":`+expiredKeyError+`}`+"\n")).Err, nil, false, "")}
+	}
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st, &rep)
+
+	want := "This API key has expired. Create a new API key in Sub Console and replace it in your client or secret store. Signing in again will not renew this key"
+	var msg string
+	for _, e := range rep.Errors {
+		if strings.Contains(e, "sign-in failed") {
+			msg = e
+		}
+	}
+	if !strings.Contains(msg, "subgo on opencode") || !strings.Contains(msg, want) || strings.Contains(msg, "example.invalid") || strings.Contains(msg, "APICallError") || strings.Contains(msg, "Manage") {
+		t.Errorf("sign-in error = %q", msg)
+	}
+	if s := st.SignIn["subgo opencode"]; !strings.Contains(s.Words, want) || s.At == "" {
+		t.Errorf("saved sign-in = %+v", s)
+	}
+	if retire := modelProposal(mps, "subgo/dropped-1"); retire != nil {
+		t.Errorf("proposed a removal after a refused sign-in: %+v", retire)
+	}
+	g := modelProposal(mps, "models:subgo")
+	if g == nil || !strings.Contains(g.Reason, "wait for a test until its sign-in on opencode is fixed") {
+		t.Errorf("proposal = %+v", g)
+	}
+	if m := batchModel(g, "subgo/a"); m == nil || len(m.Runners) != 1 || m.Runners[0].Runner != "amp" {
+		t.Errorf("subgo/a = %+v", m)
+	}
+
+	// A dry run names it from the state, running nothing.
+	dry := DryRun(context.Background(), f.env(), mustParse(t, modelsCatalogue), Report{}, st, nil)
+	named := false
+	for _, e := range dry.Errors {
+		named = named || (strings.Contains(e, "subgo on opencode: sign-in failed at the last search") && strings.Contains(e, want))
+	}
+	if !named {
+		t.Errorf("dry run errors: %v", dry.Errors)
+	}
+
+	// A later pass there clears it.
+	env.Try = func(context.Context, probe.Target) probe.Attempt { return probe.Attempt{} }
+	rep = Report{}
+	RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st, &rep)
+	if _, ok := st.SignIn["subgo opencode"]; ok {
+		t.Errorf("sign-in still recorded after a pass: %+v", st.SignIn)
+	}
+}
+
+// A refused sign-in with nothing usable said gets what fixes it for its
+// kind of sign-in.
+func TestSignInWordsFallBackToTheFix(t *testing.T) {
+	bare := &probe.Failure{Kind: catalogue.ErrKindAuth, Words: "not signed in, or the login was refused"}
+	for _, c := range []struct{ runner, kind, want string }{
+		{catalogue.RunnerOpencode, signInAPIKey, "replace the key"},
+		{catalogue.RunnerOpencode, signInOAuth, "sign in again (opencode auth login)"},
+		{catalogue.RunnerCodex, "", "codex login"},
+	} {
+		if got := signInWords(bare, c.runner, c.kind); !strings.Contains(got, c.want) {
+			t.Errorf("signInWords(%s, %s) = %q, want %q in it", c.runner, c.kind, got, c.want)
+		}
+	}
+}
+
+// Who pays follows how OpenCode signs in: OAuth is a plan's login, so its
+// models are tested before they're offered, and one the sign-in can't use
+// is left out; an API key is per use, so nothing is run on it.
+func TestRunModelsPayerFromSignIn(t *testing.T) {
+	f := newModelFake()
+	f.outputs["opencode models --verbose"] = ocEntry("planco", "m-1", 0) + ocEntry("planco", "m-2", 0) + ocEntry("planco", "m-new", 0) + ocEntry("keyco", "k-1", 0)
+	f.outputs["opencode auth list"] = "\x1b[90m┌\x1b[0m  Credentials ~/.local/share/opencode/auth.json\n│\n●  Plan Co \x1b[90moauth\x1b[0m\n│\n●  KeyCo api\n│\n└  2 credentials\n"
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[]}`
+	f.outputs["amp config model-providers list --json"] = `[]`
+	f.fail = map[string]bool{"planco/m-2": true}
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), f.modelEnv(), mustParse(t, modelsCatalogue), &st, &rep)
+
+	g := modelProposal(mps, "models:planco")
+	if g == nil || g.ProviderEntry == nil || g.ProviderEntry.Billing != catalogue.BillingSubscription || !strings.Contains(g.Guessed, "OAuth") {
+		t.Fatalf("planco = %+v", g)
+	}
+	if batchModel(g, "planco/m-1") == nil || batchModel(g, "planco/m-2") != nil {
+		t.Errorf("planco models: %+v", g.Models)
+	}
+	k := modelProposal(mps, "models:keyco")
+	if k == nil || k.ProviderEntry.Billing != catalogue.BillingPerUse || !strings.Contains(k.Guessed, "API key") {
+		t.Errorf("keyco = %+v", k)
+	}
+	for _, tr := range f.tries {
+		if tr.Provider == "keyco" {
+			t.Errorf("a per-use model was run: %+v", tr)
+		}
+	}
+	payers := strings.Join(rep.Payers, "\n")
+	if !strings.Contains(payers, "planco: subscription (OpenCode signs in to it with OAuth") || !strings.Contains(payers, "keyco: per-use") {
+		t.Errorf("payers: %v", rep.Payers)
+	}
+}
+
+// An untested model of a plan's provider waits: a dry run would test it
+// and offers nothing yet.
+func TestRunModelsUntestedPlanModelWaits(t *testing.T) {
+	f := newModelFake()
+	f.outputs["opencode models --verbose"] = ocEntry("planco", "m-1", 0)
+	f.outputs["opencode auth list"] = "●  Planco oauth\n"
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[]}`
+	f.outputs["amp config model-providers list --json"] = `[]`
+	env := f.modelEnv()
+	dry := DryRun(context.Background(), env.Env, mustParse(t, modelsCatalogue), Report{}, LoadTestState("/nonexistent"), nil)
+	if modelProposal(dry.ModelProposals, "models:planco") != nil {
+		t.Errorf("an untested model was offered: %+v", dry.ModelProposals)
+	}
+	if !strings.Contains(strings.Join(dry.WouldCheck, "\n"), "opencode: test planco/m-1 (planco)") {
+		t.Errorf("would check: %v", dry.WouldCheck)
+	}
+}
+
+// A detailed list cut short is read again; what's still missing is
+// listed by name; with no names to check against, nothing is retired.
+func TestOpencodeListCutShort(t *testing.T) {
+	full := ocEntry("subgo", "kept-1", 0) + ocEntry("subgo", "a", 0) + ocEntry("subgo", "b", 0)
+	cut := full[:strings.Index(full, "subgo/b")+30] // mid-entry
+	clean := ocEntry("subgo", "kept-1", 0) + ocEntry("subgo", "a", 0)
+	names := "subgo/kept-1\nsubgo/a\nsubgo/b\n"
+	run := func(verbose []string, names string, namesOK bool) ([]found, map[string]bool, Report) {
+		calls := 0
+		env := Env{Output: func(_ context.Context, runner string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "models":
+				if !namesOK {
+					return nil, errors.New("no")
+				}
+				return []byte(names), nil
+			case "models --verbose":
+				v := verbose[min(calls, len(verbose)-1)]
+				calls++
+				return []byte(v), nil
+			}
+			return nil, errors.New("no")
+		}}
+		rep := Report{}
+		f, provs := opencodeModels(context.Background(), env, &rep)
+		return f, provs, rep
+	}
+	ids := func(fs []found) string {
+		var out []string
+		for _, f := range fs {
+			out = append(out, f.cfg.ID())
+		}
+		return strings.Join(out, ",")
+	}
+	// Cut once, whole the second time.
+	if fs, provs, rep := run([]string{cut, full}, names, true); ids(fs) != "subgo/kept-1,subgo/a,subgo/b" || !provs["subgo"] || len(rep.Errors) != 0 {
+		t.Errorf("retried: %s %v %v", ids(fs), provs, rep.Errors)
+	}
+	// Ends cleanly but short of the names, twice: b by name alone.
+	if fs, provs, rep := run([]string{clean}, names, true); ids(fs) != "subgo/kept-1,subgo/a,subgo/b" || !provs["subgo"] || !strings.Contains(strings.Join(rep.Errors, " "), "1 model(s) are listed by name only") {
+		t.Errorf("by name: %s %v %v", ids(fs), provs, rep.Errors)
+	}
+	// Cut both times and no names: not judged.
+	if _, provs, rep := run([]string{cut}, "", false); provs["subgo"] || !strings.Contains(strings.Join(rep.Errors, " "), "nothing is proposed for retiring") {
+		t.Errorf("unjudged: %v %v", provs, rep.Errors)
+	}
+}
+
+func TestSaidReason(t *testing.T) {
+	for in, want := range map[string]string{
+		expiredKeyError: "This API key has expired. Create a new API key in Sub Console and replace it in your client or secret store. Signing in again will not renew this key",
+		"Error: Model mdl-5.4 is deprecated, use mdl-5.5.":            "Model mdl-5.4 is deprecated, use mdl-5.5",
+		"invalid key sk-abcdef1234567890 for someone@example.invalid": "invalid key for",
+		"": "",
+	} {
+		if got := SaidReason(in); got != want {
+			t.Errorf("SaidReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A refused sign-in saved as a route's failure before AMUX-175 is
+// forgotten, so the route is tested again instead of kept out.
+func TestRunModelsForgetsSavedSignInFailures(t *testing.T) {
+	st := LoadTestState("/nonexistent")
+	st.Routes["subgo/a opencode"] = catalogue.ModelTest{Reason: "auth"}
+	st.Routes["subgo/b opencode"] = catalogue.ModelTest{Reason: "Model b is deprecated"}
+	forgetSignInFailures(&st)
+	if _, ok := st.Routes["subgo/a opencode"]; ok {
+		t.Error("a saved sign-in failure was kept")
+	}
+	if _, ok := st.Routes["subgo/b opencode"]; !ok {
+		t.Error("a model's own failure was dropped")
 	}
 }

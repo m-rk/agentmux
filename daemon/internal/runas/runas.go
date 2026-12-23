@@ -88,8 +88,26 @@ func command(ctx context.Context, runUser, name string, args ...string) *exec.Cm
 	if credential != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
-	cmd.Env = append(os.Environ(), "HOME="+u.HomeDir, "PATH="+path)
+	cmd.Env = withClaudeUpdaterOff(resolved, append(os.Environ(), "HOME="+u.HomeDir, "PATH="+path))
 	return cmd
+}
+
+// claudeUpdaterOff turns off Claude Code's own background updater for
+// every claude this package starts: one-off runs (probes, reviews, auth
+// checks) as well as instances. Claude Code checks for updates on startup,
+// and an update reinstalls the install that a run user's instances share,
+// so `claude` briefly vanishes for all of them. agentmux's nightly update
+// is the one path that updates; Claude Code's docs say this variable
+// leaves a manual `claude update`, which that path runs, working.
+const claudeUpdaterOff = "DISABLE_AUTOUPDATER=1"
+
+// withClaudeUpdaterOff adds claudeUpdaterOff to env, last so an inherited
+// value can't win, when bin is claude; other binaries are left as they are.
+func withClaudeUpdaterOff(bin string, env []string) []string {
+	if filepath.Base(bin) != "claude" {
+		return env
+	}
+	return append(env, claudeUpdaterOff)
 }
 
 // credentialFor returns nil when the process already runs as u. Reapplying a
@@ -167,7 +185,7 @@ func currentUserCommand(ctx context.Context, name string, args ...string) *exec.
 	}
 
 	cmd := execCommand(ctx, resolved, args...)
-	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+path)
+	cmd.Env = withClaudeUpdaterOff(resolved, append(os.Environ(), "HOME="+home, "PATH="+path))
 	return cmd
 }
 

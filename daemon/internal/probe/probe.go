@@ -52,6 +52,10 @@ type Target struct {
 type Failure struct {
 	Kind  string
 	Words string
+	// Said is the runner's own error text, as it came (Judge sets it): for
+	// a caller that cleans it before showing it, such as discovery saying
+	// what fixes a refused sign-in. It is never saved as it is.
+	Said string
 }
 
 // Attempt is one try.
