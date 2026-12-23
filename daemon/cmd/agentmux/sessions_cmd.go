@@ -50,6 +50,9 @@ const sessionsUsage = `usage:
                                cancel the instance's active run (codex, amp, claude-code); the instance,
                                worktree and branch stay, and the thread can be continued
   agentmux sessions retire [-json] [-dry-run] [-hosts PATH] <instance>@<host>
+  agentmux sessions cpu-role <instance>@<host> builder|chat|none
+                               (this host) how much of the processor the instance gets when the host is busy;
+                               applied within a minute without a restart (see docs/cpu-weight.md)
   agentmux amp sweep [-json] [-dry-run] [-run-user USER]
                                archive junk amp threads that belong to no task instance
   agentmux sessions ship [-json] [-hosts PATH] [-check-timeout D] [-skip-check REASON] <host> [repo@sha ...]
@@ -99,6 +102,8 @@ func runSessionsCmd(args []string) {
 		runSessionsStop(args[1:])
 	case "retire":
 		runSessionsRetire(args[1:])
+	case "cpu-role":
+		runSessionsCPURole(args[1:])
 	case "ship":
 		runSessionsShip(args[1:])
 	case "versions":
@@ -371,4 +376,18 @@ func runSessionsStatus(args []string) {
 			fmt.Printf("answer with: sessions run -thread %s -file <answer>\n", st.Thread)
 		}
 	}
+}
+
+// runSessionsCPURole is `agentmux sessions cpu-role ADDRESS ROLE`.
+func runSessionsCPURole(args []string) {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: agentmux sessions cpu-role <instance>@<host> builder|chat|none")
+		os.Exit(2)
+	}
+	if err := ops.SetCPURole(args[0], args[1]); err != nil {
+		e := ops.AsError(err)
+		fmt.Fprintf(os.Stderr, "cpu role not set: %s: %s\n", e.Reason, e.Detail)
+		os.Exit(1)
+	}
+	fmt.Printf("%s: cpu role %s (the daemon applies it within a minute, without a restart)\n", args[0], args[1])
 }

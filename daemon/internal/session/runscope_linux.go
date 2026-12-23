@@ -38,7 +38,7 @@ func buildScopeCommand(ctx context.Context, instance string, cmd *exec.Cmd) (*ex
 	if !ok {
 		return nil, false
 	}
-	args := systemdScopeArgs(scopeRoot, scopeUnitName(instance))
+	args := systemdScopeArgs(scopeRoot, scopeUnitName(instance), CPUWeight(CPURoleOf(instance)))
 	args = append(args, "--", cmd.Path)
 	args = append(args, cmd.Args[1:]...)
 	scope := exec.CommandContext(ctx, bin, args...)
@@ -54,8 +54,9 @@ func buildScopeCommand(ctx context.Context, instance string, cmd *exec.Cmd) (*ex
 }
 
 // systemdScopeArgs is the systemd-run flag list shared by the availability
-// probe and real run scopes.
-func systemdScopeArgs(root bool, unit string) []string {
+// probe and real run scopes. A non-zero weight sets the scope's CPUWeight,
+// so a builder's run yields like its session does (see CPURoleKey).
+func systemdScopeArgs(root bool, unit string, weight int) []string {
 	mode := "--user"
 	if root {
 		mode = "--system"
@@ -63,6 +64,9 @@ func systemdScopeArgs(root bool, unit string) []string {
 	args := []string{mode, "--quiet", "--no-ask-password", "--collect", "--scope"}
 	if unit != "" {
 		args = append(args, "--unit="+unit)
+	}
+	if weight > 0 {
+		args = append(args, "--property=CPUWeight="+strconv.Itoa(weight))
 	}
 	return args
 }
@@ -108,7 +112,7 @@ func systemdScopeAvailable() (string, bool) {
 		root := os.Geteuid() == 0
 		ctx, cancel := context.WithTimeout(context.Background(), scopeProbeTimeout)
 		defer cancel()
-		args := append(systemdScopeArgs(root, ""), "--", "/bin/sh", "-c", "exit 0")
+		args := append(systemdScopeArgs(root, "", 0), "--", "/bin/sh", "-c", "exit 0")
 		probe := exec.CommandContext(ctx, bin, args...)
 		if root {
 			probe.Env = os.Environ()

@@ -6,7 +6,10 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/liveguard"
 	"github.com/m-rk/agentmux/daemon/internal/pb"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
+	"github.com/m-rk/agentmux/daemon/internal/session"
 )
 
 func runDaemonCmd(args []string) {
@@ -83,6 +87,8 @@ func runDaemon(args []string) {
 		log.Printf("warning: could not chmod %s: %v", *socketPath, err)
 	}
 
+	go syncCPUWeights()
+
 	grpcServer := grpc.NewServer()
 	pb.RegisterAgentmuxDaemonServer(grpcServer, daemonserver.New())
 
@@ -112,4 +118,33 @@ func runDaemon(args []string) {
 	}
 
 	wg.Wait()
+}
+
+// cpuWeightInterval is how often the daemon brings instances' CPU weights in
+// line with their registry's CPU role, so a role set by `sessions create`
+// or `sessions cpu-role` (which run as the user) takes effect within it.
+const cpuWeightInterval = time.Minute
+
+// syncCPUWeights applies instances' CPU roles to their units now and then
+// every cpuWeightInterval. Only a root daemon on Linux can write unit
+// drop-ins; elsewhere it does nothing. A change is applied with
+// `systemctl daemon-reload`, which never restarts a running instance.
+func syncCPUWeights() {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return
+	}
+	for {
+		changed, err := session.ApplyCPUWeights(discovery.EnvDir, "/etc/systemd/system")
+		if err != nil {
+			log.Printf("cpu weights: %v", err)
+		}
+		if len(changed) > 0 {
+			if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
+				log.Printf("cpu weights: systemctl daemon-reload: %v: %s", err, out)
+			} else {
+				log.Printf("cpu weights: applied %d drop-in change(s)", len(changed))
+			}
+		}
+		time.Sleep(cpuWeightInterval)
+	}
 }

@@ -36,6 +36,7 @@ Wants=network-online.target
 Type=simple
 ExecStart=%s daemon run -socket %s
 Restart=on-failure
+CPUWeight=500
 RuntimeDirectory=agentmux
 RuntimeDirectoryMode=0755
 

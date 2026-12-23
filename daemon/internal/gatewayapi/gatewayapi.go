@@ -134,6 +134,8 @@ type CreateRequest struct {
 	Env []string `json:"env,omitempty"`
 	// Task is the task key (KEY-N) recorded on the instance as task_id.
 	Task string `json:"task,omitempty"`
+	// CPURole is builder (the default) or chat; see session.CPURoleKey.
+	CPURole string `json:"cpu_role,omitempty"`
 }
 
 // CreateResponse is the session plus branch and created; a refusal is a

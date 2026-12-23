@@ -89,3 +89,36 @@ func TestCreateDryRunPlansTask(t *testing.T) {
 		t.Errorf("dry run recorded task %q", got)
 	}
 }
+
+func TestCreateRecordsCPURole(t *testing.T) {
+	c := newCreateEnv(t)
+	if _, err := c.env.Create(context.Background(), c.req()); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.CPURoleOf("task-1"); got != session.CPURoleBuilder {
+		t.Errorf("default role %q, want builder", got)
+	}
+	req := c.req()
+	req.CPURole = session.CPURoleChat
+	if _, err := c.env.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.CPURoleOf("task-1"); got != session.CPURoleChat {
+		t.Errorf("-cpu-role chat recorded %q", got)
+	}
+	req.CPURole = "turbo"
+	_, err := c.env.Create(context.Background(), req)
+	wantReason(t, err, safesend.ReasonInvalid)
+}
+
+func TestCreateDryRunRecordsNoCPURole(t *testing.T) {
+	c := newCreateEnv(t)
+	req := c.req()
+	req.DryRun = true
+	if _, err := c.env.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.CPURoleOf("task-1"); got != "" {
+		t.Errorf("dry run recorded role %q", got)
+	}
+}

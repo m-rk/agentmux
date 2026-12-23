@@ -130,3 +130,11 @@ func TestExecStartArgv(t *testing.T) {
 		t.Error("a unit without ExecStart must be an error")
 	}
 }
+
+// The daemon answers every status and list the apps ask for, so it gets a
+// bigger share of a busy host than the instances it serves.
+func TestDaemonUnitHasHighCPUWeight(t *testing.T) {
+	if unit := fmt.Sprintf(unitTemplate, binPath, "/run/agentmux/agentmuxd.sock"); !strings.Contains(unit, "\nCPUWeight=500\n") {
+		t.Errorf("daemon unit has no CPUWeight=500:\n%s", unit)
+	}
+}

@@ -32,7 +32,7 @@ func TestScopeUnitName(t *testing.T) {
 
 // TestScopeArgs pins the systemd-run flags used for a run scope.
 func TestScopeArgs(t *testing.T) {
-	user := strings.Join(systemdScopeArgs(false, "agentmux-probe-run-1.scope"), " ")
+	user := strings.Join(systemdScopeArgs(false, "agentmux-probe-run-1.scope", 0), " ")
 	for _, want := range []string{"--user", "--quiet", "--collect", "--scope", "--unit=agentmux-probe-run-1.scope"} {
 		if !strings.Contains(user, want) {
 			t.Errorf("user scope args = %q, missing %q", user, want)
@@ -41,9 +41,16 @@ func TestScopeArgs(t *testing.T) {
 	if strings.Contains(user, "--system") {
 		t.Errorf("user scope args should not use --system: %q", user)
 	}
-	root := strings.Join(systemdScopeArgs(true, ""), " ")
+	root := strings.Join(systemdScopeArgs(true, "", 0), " ")
 	if !strings.Contains(root, "--system") || strings.Contains(root, "--unit") {
 		t.Errorf("root scope args = %q", root)
+	}
+	if strings.Contains(user+root, "CPUWeight") {
+		t.Errorf("no role, but a weight: %q / %q", user, root)
+	}
+	builder := strings.Join(systemdScopeArgs(false, "", CPUWeight(CPURoleBuilder)), " ")
+	if !strings.Contains(builder, "--property=CPUWeight=20") {
+		t.Errorf("builder scope args = %q", builder)
 	}
 }
 

@@ -52,6 +52,10 @@ type CreateRequest struct {
 	// task_id. Empty records nothing and leaves a reused instance's task
 	// as it was.
 	Task string
+	// CPURole is the instance's CPU role (session.CPURoleKey): "builder"
+	// (the default, as every instance Create makes is a task session) or
+	// "chat".
+	CPURole string
 }
 
 // CreateResult is the new (or reused) session plus what Create decided.
@@ -176,6 +180,9 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	req.Base = strings.TrimPrefix(req.Base, "origin/")
 	if req.Base != "" && (strings.HasPrefix(req.Base, "-") || strings.ContainsAny(req.Base, "\x00\r\n")) {
 		return CreateResult{}, Refuse(safesend.ReasonInvalid, "base %q is not a valid branch name", req.Base)
+	}
+	if err := session.ValidCPURole(req.CPURole); err != nil {
+		return CreateResult{}, Refuse(safesend.ReasonInvalid, "%v", err)
 	}
 	if req.Task != "" && !ValidTaskID(req.Task) {
 		return CreateResult{}, Refuse(safesend.ReasonInvalid, "task %q: want KEY-N, e.g. AMUX-147", req.Task)
@@ -468,6 +475,13 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	// new branch updates the record instead of going stale.
 	if err := session.SetRegistryField(req.Instance, "AGENTMUX_BRANCH", req.Branch); err != nil {
 		return CreateResult{}, Refuse(safesend.ReasonFailed, "recording branch for %s: %v", req.Instance, err)
+	}
+	cpuRole := req.CPURole
+	if cpuRole == "" {
+		cpuRole = session.CPURoleBuilder
+	}
+	if err := session.SetRegistryField(req.Instance, session.CPURoleKey, cpuRole); err != nil {
+		return CreateResult{}, Refuse(safesend.ReasonFailed, "recording cpu role for %s: %v", req.Instance, err)
 	}
 	if req.Task != "" {
 		if err := session.SetRegistryField(req.Instance, TaskIDKey, req.Task); err != nil {

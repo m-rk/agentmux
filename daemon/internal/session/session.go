@@ -20,7 +20,11 @@ import (
 // registry reads name's registry file into a KEY=VALUE map, same format
 // discovery.go parses.
 func registry(name string) (map[string]string, error) {
-	path := filepath.Join(discovery.EnvDir, name+".env")
+	return ReadRegistryAt(filepath.Join(discovery.EnvDir, name+".env"))
+}
+
+// ReadRegistryAt parses the registry file at path.
+func ReadRegistryAt(path string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading registry %s: %w", path, err)
