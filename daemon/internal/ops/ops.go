@@ -84,6 +84,25 @@ type Session struct {
 	// TaskID is the task the instance was created for (`sessions create
 	// -task`), empty for instances made without one.
 	TaskID string `json:"task_id,omitempty"`
+	// RunningModel and RunningEffort are the model and reasoning effort a
+	// codex session is running, read from its newest run's own session
+	// file (see CodexRunning). Empty for other agents and whenever it
+	// can't be told; never codex's configured default.
+	RunningModel  string `json:"running_model,omitempty"`
+	RunningEffort string `json:"running_effort,omitempty"`
+}
+
+// CodexRunning fills a codex session's running model and effort; other
+// agents' sessions are left as they are.
+func (s *Session) CodexRunning(ctx context.Context) {
+	if s.Agent != "codex" {
+		return
+	}
+	src, _, err := Source(address.Address{Instance: s.Name})
+	if err != nil {
+		return
+	}
+	s.RunningModel, s.RunningEffort = transcript.CodexRunning(ctx, src)
 }
 
 // TaskIDKey is the registry key `sessions create -task` writes.
@@ -154,6 +173,7 @@ func (e Env) List(ctx context.Context) ([]Session, error) {
 		if inst.Agent == "amp" {
 			s.AmpMode = AmpModeOf(inst.Name)
 		}
+		s.CodexRunning(ctx)
 		out = append(out, s)
 	}
 	return out, nil
@@ -312,6 +332,7 @@ func (e Env) Status(ctx context.Context, addrText string) (StatusResult, error) 
 			return res, nil
 		}
 		if inst.Agent == "codex" {
+			res.CodexRunning(ctx)
 			return codexStatus(res, addr)
 		}
 		if inst.Agent == "claude-code" {

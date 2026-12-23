@@ -287,3 +287,72 @@ func codexRolloutModels(r io.Reader, whole bool, want map[codexTotalKey]bool) ma
 	})
 	return found
 }
+
+// codexRunningWindow is the first window CodexRunning reads from the end of
+// a rollout file, and codexRunningMax the most it reads.
+const (
+	codexRunningWindow = 64 << 10
+	codexRunningMax    = 64 << 20
+)
+
+// CodexRunning is the model and reasoning effort a codex session is
+// running: those of the last turn_context record in the rollout file of
+// its newest run thread. The thread id ties the rollout to this instance,
+// so another session in the same folder never answers for it. Only the end
+// of the file is read, and only those two fields are kept. Either is empty
+// when it can't be told: no run yet, no rollout, or no turn_context near
+// enough to the end. It is never filled from codex's configured default.
+func CodexRunning(ctx context.Context, src Source) (model, effort string) {
+	threads, _ := codexReader{}.Threads(ctx, src)
+	if len(threads) == 0 {
+		return "", ""
+	}
+	paths, _ := filepath.Glob(filepath.Join(src.Home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+threads[0].ID+".jsonl"))
+	if len(paths) == 0 {
+		return "", ""
+	}
+	f, err := os.Open(paths[len(paths)-1])
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", ""
+	}
+	for window := int64(codexRunningWindow); ; window *= 4 {
+		start := max(info.Size()-window, 0)
+		var found bool
+		model, effort, found = codexLastTurnContext(io.NewSectionReader(f, start, info.Size()-start), start > 0)
+		if found || start == 0 || window >= codexRunningMax {
+			return model, effort
+		}
+	}
+}
+
+// codexLastTurnContext returns the model and effort of r's last
+// turn_context record. When cut is true r starts mid-file, so its first
+// line, which may be cut short, is skipped.
+func codexLastTurnContext(r io.Reader, cut bool) (model, effort string, found bool) {
+	_ = eachLineAt(r, codexMaxLine, func(off int64, b []byte) bool {
+		if cut && off == 0 {
+			return true
+		}
+		if !bytes.Contains(b, []byte(`"turn_context"`)) {
+			return true
+		}
+		var rec struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Model  string `json:"model"`
+				Effort string `json:"effort"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(b, &rec) != nil || rec.Type != "turn_context" || rec.Payload.Model == "" {
+			return true
+		}
+		model, effort, found = rec.Payload.Model, rec.Payload.Effort, true
+		return true
+	})
+	return model, effort, found
+}

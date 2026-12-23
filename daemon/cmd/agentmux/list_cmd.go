@@ -35,7 +35,9 @@ type listRow struct {
 	Project          string          `json:"project"` // empty for tcp:// hosts, whose workdir isn't local
 	ProjectAgents    []string        `json:"project_agents,omitempty"`
 	AmpMode          ops.AmpModeInfo `json:"amp_mode,omitempty"`
-	TaskID           string          `json:"task_id,omitempty"` // from `sessions create -task`
+	TaskID           string          `json:"task_id,omitempty"`        // from `sessions create -task`
+	RunningModel     string          `json:"running_model,omitempty"`  // codex only; see ops.Session
+	RunningEffort    string          `json:"running_effort,omitempty"` // codex only
 	TmuxSession      string          `json:"tmux_session"`
 	Pid              int64           `json:"pid"`
 	LastActivityUnix int64           `json:"last_activity_unix"`
@@ -117,7 +119,7 @@ func runListCmd(args []string) {
 	} else {
 		fmt.Printf("%-10s %-20s %-10s %-20s %-8s %s\n", "HOST", "NAME", "AGENT", "MODEL", "STATUS", "WORKDIR")
 		for _, r := range rows {
-			fmt.Printf("%-10s %-20s %-10s %-20s %-8s %s\n", r.Host, r.Name, r.Agent, r.Model, r.Status, r.Workdir)
+			fmt.Printf("%-10s %-20s %-10s %-20s %-8s %s\n", r.Host, r.Name, r.Agent, r.modelLabel(), r.Status, r.Workdir)
 		}
 	}
 
@@ -229,9 +231,26 @@ func hostRows(h hostsconfig.Host) ([]listRow, error) {
 		if local && inst.Agent == "amp" {
 			row.AmpMode = ops.AmpModeOf(inst.Name)
 		}
+		if local && inst.Agent == "codex" {
+			s := ops.Session{Name: inst.Name, Agent: inst.Agent}
+			s.CodexRunning(context.Background())
+			row.RunningModel, row.RunningEffort = s.RunningModel, s.RunningEffort
+		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// modelLabel is the table's MODEL cell: the pinned model, or else the
+// model a codex session is running, with its effort.
+func (r listRow) modelLabel() string {
+	if r.Model != "" || r.RunningModel == "" {
+		return r.Model
+	}
+	if r.RunningEffort != "" {
+		return r.RunningModel + " (" + r.RunningEffort + ")"
+	}
+	return r.RunningModel
 }
 
 // gatewayRows lists a host that has only a gateway in hosts.yaml. The
@@ -250,9 +269,10 @@ func gatewayRows(h hostsconfig.Host) ([]listRow, error) {
 		rows = append(rows, listRow{
 			Host: h.Name, Address: s.Address, Name: s.Name, Agent: s.Agent,
 			Provider: s.Provider, Model: s.Model, Status: s.Status, Workdir: s.Workdir,
-			Project:          s.Project,
-			AmpMode:          s.AmpMode,
-			TaskID:           s.TaskID,
+			Project:      s.Project,
+			AmpMode:      s.AmpMode,
+			TaskID:       s.TaskID,
+			RunningModel: s.RunningModel, RunningEffort: s.RunningEffort,
 			LastActivityUnix: s.LastActivityUnix, StartedAtUnix: s.StartedAtUnix,
 		})
 	}

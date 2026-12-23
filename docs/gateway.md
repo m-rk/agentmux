@@ -357,6 +357,16 @@ posts the launch should read `actual_model`, say so on a mismatch, and raise
 a question rather than carry on. The gateway of an older host ignores the
 unknown `model`/`effort` fields, so check `status` rather than assuming.
 
+For codex, `sessions status`, the gateway's `list` and
+`agentmux list -json` give `running_model` and `running_effort`: the model and
+reasoning effort of the last `turn_context` record in codex's own session
+file for the instance's newest run thread. The thread id picks the file, so
+two sessions in one folder never answer for each other. Only the end of the
+file is read, and only those two fields are kept. Both are empty before the
+first run, when the file is missing, or when no such record is near enough
+to the end; they are never filled in from codex's configured default.
+`agentmux list` shows them in its MODEL column when no model is pinned.
+
 #### Fast mode
 
 `-speed standard|fast` pins the speed of a claude-code instance, on

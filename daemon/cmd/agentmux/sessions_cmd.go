@@ -340,6 +340,9 @@ func runSessionsStatus(args []string) {
 	if st.AmpMode.Mode != "" {
 		fmt.Printf("amp_mode %s (from %s)\n", st.AmpMode.Mode, st.AmpMode.Source)
 	}
+	if st.RunningModel != "" {
+		fmt.Printf("model    %s (effort %s)\n", st.RunningModel, orDash(st.RunningEffort))
+	}
 	if c := st.Claude; c != nil {
 		fmt.Printf("model    %s (pinned %s, effort %s)\n", orDash(c.ActualModel), orDash(c.PinnedModel), orDash(c.PinnedEffort))
 		if c.Mismatch {
