@@ -40,6 +40,8 @@ const sessionsUsage = `usage:
                          [-hosts PATH] [-wait DUR] [-midturn] [-json] <instance>@<host>[#<thread>] (TEXT | -file PATH|-)
   agentmux sessions create [-json] [-dry-run] [-socket PATH] [-hosts PATH] -template <instance>@<host> -instance NAME -branch B
                            [-base BRANCH] [-worktree NAME] [-allow-file PATH ...] [-model MODEL] [-effort EFFORT] [-speed standard|fast] [-env KEY=VALUE ...]
+  agentmux sessions chat [-json] [-dry-run] -template <opencode-instance>@<host> -instance NAME -model PROVIDER/MODEL
+                               (this host) an opencode chat on any catalogue model a signed-in provider serves; no worktree
   agentmux sessions template add -from <instance>@<host> -agent codex [-name NAME] [-dry-run] [-json]
   agentmux sessions run [-json] [-dry-run] [-hosts PATH] [-thread THREAD_ID] [-title TEXT] [-mode MODE] [-template NAME] -file PATH|- <instance>@<host>[#<thread>]
   agentmux sessions check [-json]
@@ -102,6 +104,8 @@ func runSessionsCmd(args []string) {
 		runSessionsStop(args[1:])
 	case "retire":
 		runSessionsRetire(args[1:])
+	case "chat":
+		runSessionsChat(args[1:])
 	case "cpu-role":
 		runSessionsCPURole(args[1:])
 	case "ship":

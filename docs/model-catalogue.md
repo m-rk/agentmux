@@ -292,3 +292,17 @@ manual`. When Amp is installed, the `chatgpt` tank also gets `subscription`:
 That output is read only after a check that no key appears in the clear
 (an unmasked-looking word makes the read fail and the output is dropped); only
 the yes/no is kept, and no key is ever stored or printed.
+
+## Opencode chats on any catalogue model
+
+`agentmux sessions chat -template <opencode-instance>@<host> -instance NAME
+-model provider/model` starts an opencode chat on this host with no branch,
+worktree or repository: the instance gets the provisioner's own folder
+(`~/.agentmux/<name>`), runs as the template's run user, and is created
+signed in, with no base URL or key variable, so provisioning checks that the
+run user's opencode lists the model. The model must be in the catalogue with
+an opencode route and switched on; an unknown model, one offered only on
+another runner, and one that is off are refused with the catalogue's reason.
+The instance's CPU role is `chat` (see [cpu-weight.md](cpu-weight.md)). A
+name that already exists is refused, not reused. `-dry-run` checks all of
+this without creating anything.
