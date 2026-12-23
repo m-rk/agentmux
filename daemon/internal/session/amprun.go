@@ -598,6 +598,10 @@ func AmpRunStateOfFile(logPath string) AmpRunState {
 	// stopExited whether the launcher's exit record followed it.
 	var stop *runStopRecord
 	var stopExited bool
+	// launcher is the current segment's agentmux.start record (its pid and
+	// start time) and exited whether its agentmux.exit record followed.
+	var launcher ampLauncherRecord
+	var exited bool
 	for sc.Scan() {
 		line := sc.Bytes()
 		var rec runStopRecord
@@ -605,11 +609,14 @@ func AmpRunStateOfFile(logPath string) AmpRunState {
 			switch rec.Type {
 			case "agentmux.start":
 				stop, stopExited = nil, false
+				launcher, exited = ampLauncherRecord{}, false
+				_ = json.Unmarshal(line, &launcher)
 			case "agentmux.stop":
 				r := rec
 				stop, stopExited = &r, false
 			case "agentmux.exit":
 				stopExited = stop != nil
+				exited = true
 			}
 			continue
 		}
@@ -660,7 +667,10 @@ func AmpRunStateOfFile(logPath string) AmpRunState {
 		return st
 	}
 	st.ThreadID = lastID
-	if stop != nil && stopExited && st.State != "done" {
+	// A launcher killed, or lost to a restart, writes no exit record and
+	// leaves no result: the run would read running forever (AMUX-168).
+	gone := !exited && st.State == "running" && ampLauncherGone(logPath, launcher)
+	if stop != nil && (stopExited || gone) && st.State != "done" {
 		st.State, st.Reason, st.WaitingOn = "stopped", "stopped", nil
 		if stop.By != "" {
 			st.Reason = "stopped by " + stop.By
@@ -680,8 +690,61 @@ func AmpRunStateOfFile(logPath string) AmpRunState {
 		if st.State == "running" && waiting != nil {
 			st.State, st.WaitingOn = "waiting", waiting
 		}
+		if st.State == "running" && gone {
+			st.State = "failed"
+			st.Reason = "amp's launcher is gone (killed, or the machine restarted) and the run never finished: " + ampLogTail(logPath)
+		}
 	}
 	return st
+}
+
+// ampLauncherRecord is the launcher's agentmux.start record.
+type ampLauncherRecord struct {
+	PID int `json:"pid"`
+}
+
+// ampLauncherGone reports whether the run's launcher is known to be gone:
+// its pid (from the segment's start record, else the pid marker) is not a
+// live process, or its pid marker was written before this machine last
+// booted, so the pid may now name some other process. With no pid to
+// check (an older run, or one whose launcher has not written its start
+// record yet) it is not judged gone.
+func ampLauncherGone(logPath string, l ampLauncherRecord) bool {
+	pid := l.PID
+	if pid <= 0 {
+		if mp, present := ampRunPID(logPath); present && mp > 0 {
+			pid = mp
+		}
+	}
+	if pid <= 0 {
+		return false
+	}
+	if !runPIDAlive(pid) {
+		return true
+	}
+	if fi, err := os.Stat(ampRunPIDPath(logPath)); err == nil {
+		if boot := machineBootTime(); !boot.IsZero() && fi.ModTime().Before(boot) {
+			return true
+		}
+	}
+	return false
+}
+
+// machineBootTime is when this machine last booted, from /proc/stat's
+// btime on Linux; zero where it can't be read. A variable for tests.
+var machineBootTime = func() time.Time {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			if sec, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return time.Unix(sec, 0)
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // AmpRunStalledAfter is how long a running amp run log may go without an

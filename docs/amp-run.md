@@ -130,6 +130,11 @@ live process still holds the thread open after its run segment has ended
 long-lived `amp threads continue` left over from an earlier run — the
 continue stops that lingering holder, waits for it to exit, and then
 launches its own process instead of staying `busy` forever (AMUX-167).
+A run whose launcher is gone without its exit record — killed, or lost
+when the machine restarted (its pid marker predates the boot) — reads
+`failed` with the reason and the log tail, not `running` forever; one
+asked to stop first reads `stopped`. A run with no launcher pid yet, or
+from before pid records, is still `running` (AMUX-168).
 A live segment that is still `running` or `waiting` keeps the busy
 refusal until it ends. An explicit `sessions run -thread` continue
 likewise never interrupts a running turn on its own. There is no
