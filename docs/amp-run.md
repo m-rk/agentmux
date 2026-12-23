@@ -215,6 +215,16 @@ refused quoting amp's own error, with no throwaway check thread first.
   file.
 - Per-run override: `sessions run -mode <mode>`, for one run only. Wins
   over both; a person can always name the mode explicitly.
+- Per-run model: `sessions run -model <provider>/<name>` runs a model
+  nobody wrote a mode for (AMUX-171), passed as amp's `-m`, which takes a
+  `provider/name` model. Amp runs it on whichever provider connected to the
+  account serves it (a connected subscription or key, else Amp credits),
+  so Amp is the runner and that provider pays. `-model` replaces the mode;
+  passing both is refused. `-effort low|medium|high|xhigh|max` goes with
+  `-model` and is passed as `--effort` on a new thread only. A continue
+  keeps the thread's own effort, and `-effort` without `-model` is
+  refused, since a mode sets its own. The name to pass is a model's
+  `launch.model` for the amp runner in `models list -json`.
 
 `sessions status -json` on an amp instance reports the effective mode as
 `amp_mode: {"mode": ..., "source": "instance"|"host"}` (absent when none is

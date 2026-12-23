@@ -771,3 +771,48 @@ func TestAmpModeOfWithoutDisplayKeys(t *testing.T) {
 		}
 	}
 }
+
+// An amp -model runs a provider/name model with no mode written for it
+// (AMUX-171): it rides -m in place of the configured mode, with -effort
+// as --effort on a new thread only.
+func TestRunAmpModel(t *testing.T) {
+	newRunEnv(t, "AGENTMUX_AMP_MODE=high")
+	id := "T-44444444-4444-4444-8444-444444444444"
+	restore, fake := session.AmpSwapForTest(id, nil)
+	defer restore()
+	if _, err := (Env{}).Run(context.Background(), RunRequest{Address: localAddr(""), Text: "hi", Model: "subco/mdl-2", Effort: "low"}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	flat := strings.Join(fake.Argv, " ")
+	if fake.Mode != "subco/mdl-2" || !strings.Contains(flat, "-m subco/mdl-2") || strings.Contains(flat, "-m high") ||
+		!strings.HasSuffix(flat, "--no-archive-after-execute --effort low -x hi") {
+		t.Fatalf("argv = %q mode %q", flat, fake.Mode)
+	}
+	// A continue keeps the model and passes no effort.
+	if _, err := (Env{}).Run(context.Background(), RunRequest{Address: localAddr(id), Text: "again", Model: "subco/mdl-2", Effort: "low"}); err != nil {
+		t.Fatalf("continue: %v", err)
+	}
+	if flat := strings.Join(fake.Argv, " "); !strings.Contains(flat, "-m subco/mdl-2") || strings.Contains(flat, "--effort") {
+		t.Fatalf("continue argv = %q", flat)
+	}
+}
+
+func TestRunAmpModelRefusals(t *testing.T) {
+	newRunEnv(t, "AGENTMUX_AMP_MODE=high")
+	restore, fake := session.AmpSwapForTest("T-55555555-5555-4555-8555-555555555555", nil)
+	defer restore()
+	for name, req := range map[string]RunRequest{
+		"no slash":        {Model: "mdl-2"},
+		"both":            {Model: "subco/mdl-2", Mode: "high"},
+		"bad effort":      {Model: "subco/mdl-2", Effort: "extreme"},
+		"effort no model": {Effort: "low"},
+	} {
+		req.Address, req.Text = localAddr(""), "hi"
+		if _, err := (Env{}).Run(context.Background(), req); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if len(fake.Argv) != 0 {
+		t.Errorf("a refused run spawned amp: %q", fake.Argv)
+	}
+}

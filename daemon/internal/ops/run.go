@@ -381,6 +381,16 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 	// everywhere is a refusal, never a silent run on amp's default
 	// model. The -mode flag overrides both, per run.
 	mode := strings.TrimSpace(req.Mode)
+	// -model runs a model nobody wrote a mode for (AMUX-171): amp's -m
+	// takes a provider/name model, which runs on whichever connected
+	// provider serves it. -effort goes with it, on a new thread.
+	ampModel, ampEffort, merr := ampModelPin(req.Model, req.Effort, mode)
+	if merr != nil {
+		return RunResult{}, merr
+	}
+	if ampModel != "" {
+		mode = ampModel
+	}
 	if mode == "" {
 		var rerr error
 		mode, _, rerr = ampconfig.Require(host, fields[ampconfig.EnvOverride])
@@ -416,6 +426,9 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 		if mode != "" {
 			step += " with mode " + mode
+		}
+		if ampEffort != "" && thread == "" {
+			step += " at effort " + ampEffort
 		}
 		if len(labels) > 0 {
 			step += " with labels " + strings.Join(labels, ",")
@@ -457,7 +470,11 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 			session.StopAmpRun(ctx, thread, workdir)
 		}
 	}
-	id, err := session.StartAmpRun(ctx, addr.Instance, src.AmpEnvFile, session.AmpRunArgs(text, mode, thread, title, labels), workdir, logPath)
+	argv := session.AmpRunArgs(text, mode, thread, title, labels)
+	if ampEffort != "" && thread == "" {
+		argv = session.WithAmpEffort(argv, ampEffort)
+	}
+	id, err := session.StartAmpRun(ctx, addr.Instance, src.AmpEnvFile, argv, workdir, logPath)
 	if err != nil {
 		// The real run is also the mode check now: a name amp rejects
 		// dies here before printing its init record, quoting amp's own
@@ -503,4 +520,31 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		State: "running",
 	}
 	return res, nil
+}
+
+// ampEfforts are the reasoning efforts amp takes with --effort.
+var ampEfforts = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+
+// ampModelPin checks an amp run's -model and -effort (AMUX-171). The
+// model is provider/name, passed as amp's -m; -mode and -model are one or
+// the other. -effort only goes with -model, since a mode carries its own.
+func ampModelPin(model, effort, mode string) (string, string, error) {
+	model, effort = strings.TrimSpace(model), strings.TrimSpace(effort)
+	if model == "" {
+		if effort != "" {
+			return "", "", Refuse(safesend.ReasonUnsupported, "-effort for amp goes with -model provider/name; a mode sets its own")
+		}
+		return "", "", nil
+	}
+	if mode != "" {
+		return "", "", Refuse(safesend.ReasonInvalid, "pass -model or -mode for amp, not both")
+	}
+	p, n, ok := strings.Cut(model, "/")
+	if !ok || p == "" || n == "" || strings.ContainsAny(model, " \t\r\n\x00") {
+		return "", "", Refuse(safesend.ReasonInvalid, "an amp -model is provider/name, not %q", model)
+	}
+	if effort != "" && !ampEfforts[effort] {
+		return "", "", Refuse(safesend.ReasonInvalid, "amp effort %q is not one of low, medium, high, xhigh, max", effort)
+	}
+	return model, effort, nil
 }

@@ -139,6 +139,20 @@ func AmpRunArgs(message, mode, threadID, title string, labels []string) []string
 	return append(args, "-x", message)
 }
 
+// WithAmpEffort adds --effort to a new thread's argv from AmpRunArgs,
+// before -x and its message (AMUX-171). Amp sets the effort of a new
+// thread on a model; a continued thread keeps its own.
+func WithAmpEffort(argv []string, effort string) []string {
+	out := make([]string, 0, len(argv)+2)
+	for i, a := range argv {
+		if a == "-x" && i == len(argv)-2 {
+			out = append(out, "--effort", effort)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // ampRunCommand builds the detached child: plain `amp` normally, or `op
 // run` with the instance's env-file when one exists (see openv.go), so
 // AMP_API_KEY resolves only in the child's environment. The service
