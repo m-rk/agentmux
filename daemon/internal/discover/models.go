@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/ampproviders"
 	"github.com/m-rk/agentmux/daemon/internal/catalogue"
 	"github.com/m-rk/agentmux/daemon/internal/probe"
 )
@@ -18,8 +19,9 @@ import (
 // Provider-first discovery (AMUX-171): every model every signed-in
 // provider lists, whichever runner reaches it, proposed one batch per
 // provider. A provider is whoever bills the use; Amp is only a runner,
-// and the provider behind each Amp model is read from the connection that
-// serves it.
+// and a model is offered on Amp only when a provider the user connected
+// to Amp serves it (AMUX-172). Amp's own models are never offered or
+// checked, and finding out spends no Amp credits.
 
 // KindModels is a batch of new models, and the provider entry they need,
 // for one provider. Accepting it adds them all.
@@ -64,12 +66,7 @@ var ampConnections = map[string]struct{ provider, billing string }{
 	"model_provider_zai":          {"zai", ""},
 }
 
-// AmpCredits is the provider of a model Amp serves with its own credits,
-// when no connected provider does. Credits are paid per use.
-const AmpCredits = "amp-credits"
-
-// AmpRoute is who served one Amp model in a tiny check run: the
-// connection type, or "" for Amp's own credits.
+// AmpRoute is the connection that answered one Amp model's check.
 type AmpRoute struct {
 	Connection string `json:"connection"`
 	At         string `json:"at"`
@@ -125,8 +122,9 @@ const DailyTests = 5
 type ModelEnv struct {
 	Env
 	// AmpCheck runs one tiny check of an Amp model and says which
-	// connection served it ("" for Amp credits).
-	AmpCheck func(ctx context.Context, ampModel string) (connection string, fail *probe.Failure)
+	// connection served it ("" or an unconnected type: Amp itself). It
+	// is only called for a model a connected provider serves.
+	AmpCheck func(ctx context.Context, t probe.Target) (connection string, fail *probe.Failure)
 	// Pause spaces test runs out; nil is no pause.
 	Pause func(ctx context.Context)
 	// Health is the hourly probe's rows, to skip a provider out of fuel.
@@ -155,8 +153,11 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 			judged[p] = true
 		}
 	}
-	if env.Installed(catalogue.RunnerAmp) && env.AmpCheck != nil {
-		all = append(all, ampModels(ctx, env, cfg, st, now, rep)...)
+	var conns []ampproviders.Connection
+	if env.Installed(catalogue.RunnerAmp) {
+		var f []found
+		f, conns = ampModels(ctx, env, cfg, all, rep)
+		all = append(all, f...)
 	}
 
 	merged := mergeFound(all)
@@ -181,7 +182,7 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 			st.Models[f.cfg.ID()] = testOf(f.testErr, now)
 		}
 	}
-	testModels(ctx, env, merged, billing, st, today, now, rep)
+	testModels(ctx, env, merged, billing, conns, st, today, now, rep)
 
 	byProvider := map[string]*ModelProposal{}
 	add := func(p string) *ModelProposal {
@@ -262,7 +263,8 @@ func testOf(f *probe.Failure, now string) catalogue.ModelTest {
 // provider's first pass tests every model in one go; afterwards only new
 // and failed ones, DailyTests a day. A provider that answers out of fuel,
 // or whose hourly probe last did, is left for the day.
-func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[string]billingGuess, st *TestState, today, now string, rep *Report) {
+func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[string]billingGuess, conns []ampproviders.Connection, st *TestState, today, now string, rep *Report) {
+	ampStopped := false
 	quotaDown := map[string]bool{}
 	for _, h := range env.Health {
 		if h.Status == catalogue.HealthDown && h.ErrorKind == catalogue.ErrKindQuota {
@@ -297,10 +299,30 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 			if !ok {
 				continue
 			}
+			if t.Runner == catalogue.RunnerAmp && (ampStopped || env.AmpCheck == nil) {
+				finished = false
+				continue
+			}
 			if env.Pause != nil {
 				env.Pause(ctx)
 			}
-			a := env.Try(ctx, t)
+			var a probe.Attempt
+			if t.Runner == catalogue.RunnerAmp {
+				conn, fail := env.AmpCheck(ctx, t)
+				a.Err = fail
+				if fail == nil && !ampproviders.IsConnected(conns, conn) {
+					// Amp served it itself, against what its connections
+					// say: no more Amp checks this run.
+					ampStopped = true
+					finished = false
+					a.Err = &probe.Failure{Kind: catalogue.ErrKindOther, Words: "Amp served the check itself, not a connected provider"}
+					rep.Errors = append(rep.Errors, "amp: a check of "+t.Model+" was served by Amp itself, not a connected provider; Amp checks stopped for this run")
+				} else if fail == nil {
+					st.AmpRoutes[t.Model] = AmpRoute{Connection: conn, At: now}
+				}
+			} else {
+				a = env.Try(ctx, t)
+			}
 			budget--
 			if a.Err != nil && a.Err.Kind == catalogue.ErrKindQuota {
 				st.OutOfFuel[p] = today
@@ -316,8 +338,9 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 	}
 }
 
-// testTarget is how a model is tested: on its provider's own runner,
-// preferring one that is not Amp (whose routing check already ran).
+// testTarget is how a model is tested: on its provider's own runner, and
+// on Amp (a check-access run, billed to the connected provider) only when
+// no other runner reaches it.
 func testTarget(f found) (probe.Target, bool) {
 	for _, r := range f.cfg.Runners {
 		switch r.Runner {
@@ -326,6 +349,11 @@ func testTarget(f found) (probe.Target, bool) {
 		case catalogue.RunnerOpencode:
 			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model, SignedIn: true}, true
 		case catalogue.RunnerClaudeCode:
+			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}, true
+		}
+	}
+	for _, r := range f.cfg.Runners {
+		if r.Runner == catalogue.RunnerAmp {
 			return probe.Target{Provider: f.cfg.Provider, Runner: r.Runner, Model: r.Model}, true
 		}
 	}
@@ -360,8 +388,6 @@ func providerBilling(cfg catalogue.Config, merged []found) map[string]billingGue
 		switch {
 		case p == catalogue.FuelClaude || p == catalogue.FuelChatGPT:
 			out[p] = billingGuess{catalogue.BillingSubscription, "the runner's own subscription sign-in"}
-		case p == AmpCredits:
-			out[p] = billingGuess{catalogue.BillingPerUse, "Amp credits are paid per use"}
 		case ampBilled[p] != "":
 			out[p] = billingGuess{ampBilled[p], "Amp connects it as a subscription"}
 		case perUse[p]:
@@ -570,73 +596,101 @@ func opencodeModels(ctx context.Context, env Env, rep *Report) ([]found, map[str
 	return out, provs
 }
 
-// ampModels lists Amp's models and finds who serves each with one tiny
-// check run, once per model (kept in st.AmpRoutes). The connection names
-// the provider; none means Amp's own credits.
-func ampModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *TestState, now string, rep *Report) []found {
+// ampModels offers the Amp models a provider the user connected to Amp
+// serves. Who serves each comes from Amp's connection list, which runs no
+// model. A mapping-less subscription (Claude, ChatGPT) serves the models
+// its own runner lists, from others. Amp's own models are left out
+// without a check; one that only a possibly Amp-billed run could place
+// is skipped and reported.
+func ampModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, others []found, rep *Report) ([]found, []ampproviders.Connection) {
 	configured := map[string]string{}
 	for _, p := range cfg.Providers {
 		if p.AmpConnection != "" {
 			configured[p.AmpConnection] = p.ID
 		}
 	}
+	cb, err := env.Output(ctx, catalogue.RunnerAmp, "config", "model-providers", "list", "--json")
+	if err != nil {
+		rep.Errors = append(rep.Errors, "amp: reading the connected providers failed; no Amp models offered")
+		return nil, nil
+	}
+	conns, err := ampproviders.Parse(cb)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "amp: "+err.Error()+"; no Amp models offered")
+		return nil, nil
+	}
 	b, err := env.Output(ctx, catalogue.RunnerAmp, "plugins", "show-agent-options", "--json")
 	if err != nil {
 		rep.Errors = append(rep.Errors, "amp: listing models failed")
-		return nil
+		return nil, conns
 	}
 	infos, err := ParseAmpModelInfo(b)
 	if err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
-		return nil
+		return nil, conns
 	}
-	rep.AmpModels = nil
-	for _, in := range infos {
-		rep.AmpModels = append(rep.AmpModels, in.ID)
+	runnerOf := map[string]string{"model_provider_claude_sub": catalogue.RunnerClaudeCode, "model_provider_chatgpt": catalogue.RunnerCodex}
+	listed := func(connType, name string) bool {
+		for _, f := range others {
+			for _, r := range f.cfg.Runners {
+				if r.Runner == runnerOf[connType] && f.cfg.Model == name {
+					return true
+				}
+			}
+		}
+		return false
 	}
+	served := map[string]bool{}
 	var out []found
 	for _, in := range infos {
-		id := in.ID
-		maker, name, ok := strings.Cut(id, "/")
+		maker, _, ok := strings.Cut(in.ID, "/")
 		if !ok {
 			continue
 		}
-		route, known := st.AmpRoutes[id]
-		f := found{}
-		if !known {
-			if env.Pause != nil {
-				env.Pause(ctx)
-			}
-			conn, fail := env.AmpCheck(ctx, id)
-			if fail != nil {
-				rep.Seen = append(rep.Seen, Seen{Runner: catalogue.RunnerAmp, Model: id, Why: "its check run failed: " + failWords(fail)})
-				if fail.Kind == catalogue.ErrKindQuota {
-					rep.Errors = append(rep.Errors, "amp: out of fuel during checks; the rest wait for another day")
-					break
-				}
-				continue
-			}
-			route = AmpRoute{Connection: conn, At: now}
-			st.AmpRoutes[id] = route
-			f.tested = true
+		route := ampproviders.RouteOf(conns, in.ID, listed)
+		switch route.Verdict {
+		case ampproviders.AmpOnly:
+			rep.AmpLeftOut++
+			continue
+		case ampproviders.Unknown:
+			rep.Seen = append(rep.Seen, Seen{Runner: catalogue.RunnerAmp, Model: in.ID, Why: "skipped: " + route.Reason})
+			continue
 		}
-		provider := AmpCredits
-		if p, ok := configured[route.Connection]; ok {
-			provider = p
-		} else if c, ok := ampConnections[route.Connection]; ok {
-			provider = c.provider
-		} else if route.Connection != "" {
-			provider = strings.ReplaceAll(strings.TrimPrefix(route.Connection, "model_provider_"), "_", "-")
+		served[in.ID] = true
+		provider := configured[route.Connection]
+		if provider == "" {
+			if c, ok := ampConnections[route.Connection]; ok {
+				provider = c.provider
+			} else {
+				provider = strings.ReplaceAll(strings.TrimPrefix(route.Connection, "model_provider_"), "_", "-")
+			}
 		}
-		m := newModel(provider, name, catalogue.RunnerAmp, id)
+		m := newModel(provider, route.Name, catalogue.RunnerAmp, in.ID)
 		m.Maker = maker
 		// Amp takes only the efforts it lists for the model (a lower
 		// one is refused when the thread is made).
 		m.Runners[0].Efforts = in.Efforts
-		f.cfg = m
-		out = append(out, f)
+		out = append(out, found{cfg: m})
 	}
-	return out
+	rep.AmpServed = len(out)
+	// The offering discovery's Amp list (for writing modes) keeps only
+	// models a connected provider serves, too.
+	var keep []string
+	for _, id := range rep.AmpModels {
+		if served[id] {
+			keep = append(keep, id)
+		}
+	}
+	rep.AmpModels = keep
+	seen := rep.Seen[:0]
+	for _, sn := range rep.Seen {
+		if sn.Runner == catalogue.RunnerAmp && strings.HasPrefix(sn.Why, "new for Amp modes") && !served[sn.Model] {
+			continue
+		}
+		seen = append(seen, sn)
+	}
+	rep.Seen = seen
+	return out, conns
 }
 
 // offeringModelID is the provider and model an offering names.
@@ -652,4 +706,34 @@ func offeringModelID(o catalogue.Offering) (string, string) {
 		}
 	}
 	return "", ""
+}
+
+// DryRun is discovery with every model run replaced by a line in
+// WouldCheck (AMUX-172): only listing commands run (model lists and Amp's
+// connection list, none of which uses a model). st is a copy and nothing
+// is saved; the caller keeps neither the report nor the state.
+func DryRun(ctx context.Context, env Env, cfg catalogue.Config, prev Report, st TestState, health []catalogue.ProviderHealth) Report {
+	env.Versions = nil
+	var would []string
+	notRun := &probe.Failure{Kind: catalogue.ErrKindOther, Words: "dry run: not run"}
+	env.Try = func(_ context.Context, t probe.Target) probe.Attempt {
+		would = append(would, fmt.Sprintf("%s: test %s (%s)", t.Runner, t.Model, t.Provider))
+		return probe.Attempt{Err: notRun}
+	}
+	rep := Run(ctx, env, cfg, prev)
+	rep.ModelProposals = RunModels(ctx, ModelEnv{
+		Env: env, Health: health,
+		AmpCheck: func(_ context.Context, t probe.Target) (string, *probe.Failure) {
+			would = append(would, fmt.Sprintf("amp: check-access %s (%s, which serves it, pays)", t.Model, t.Provider))
+			return "", notRun
+		},
+	}, cfg, &st, &rep)
+	seen := map[string]bool{}
+	for _, c := range would {
+		if !seen[c] {
+			seen[c] = true
+			rep.WouldCheck = append(rep.WouldCheck, c)
+		}
+	}
+	return rep
 }

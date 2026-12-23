@@ -1,7 +1,7 @@
 # Model discovery
 
 ```
-agentmux models discover [-json] [-catalogue PATH] [-proposals PATH]
+agentmux models discover [-json] [-dry-run] [-catalogue PATH] [-proposals PATH]
 agentmux models accept [-catalogue PATH] [-proposals PATH] [-dry-run] all|ID...
 ```
 
@@ -10,6 +10,11 @@ up only once someone adds it. `models discover` asks each installed runner
 what it offers, tests each new model with one tiny run, and writes what it
 found as **proposals**. It never edits the catalogue. `models accept` applies
 the proposals you choose in one step.
+
+`-dry-run` lists what discovery would test or check, and the Amp models it
+leaves out or skips, without running any of it or saving anything: only
+the listing commands run. See [Discovering
+models](model-catalogue.md#discovering-models).
 
 ## What it asks
 

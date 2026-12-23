@@ -2,13 +2,17 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
 	"github.com/m-rk/agentmux/daemon/internal/ampconfig"
+	"github.com/m-rk/agentmux/daemon/internal/ampproviders"
+	"github.com/m-rk/agentmux/daemon/internal/catalogue"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/safesend"
 	"github.com/m-rk/agentmux/daemon/internal/session"
 	"github.com/m-rk/agentmux/daemon/internal/transcript"
@@ -389,6 +393,9 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, merr
 	}
 	if ampModel != "" {
+		if rerr := ampModelServed(ctx, src.AmpEnvFile, ampModel); rerr != nil {
+			return RunResult{}, rerr
+		}
 		mode = ampModel
 	}
 	if mode == "" {
@@ -528,6 +535,51 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 // ampEfforts are the reasoning efforts amp takes with --effort.
 var ampEfforts = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+
+// ampModelServed refuses an Amp -model that no provider connected to
+// the instance's Amp account serves (AMUX-172): Amp would bill its own
+// credits, and Amp is only ever the runner. Routing is read from amp's
+// connection list, which runs no model. A model a mapping-less
+// subscription may serve passes only once discovery's check confirmed
+// that subscription served it.
+func ampModelServed(ctx context.Context, envFile, model string) error {
+	b, err := session.AmpConnections(ctx, envFile)
+	if err != nil {
+		return Refuse(safesend.ReasonFailed, "could not read the providers connected to amp, to check who serves %s", model)
+	}
+	conns, err := ampproviders.Parse(b)
+	if err != nil {
+		return Refuse(safesend.ReasonFailed, "%v", err)
+	}
+	confirmed := confirmedAmpRoutes()
+	route := ampproviders.RouteOf(conns, model, func(connType, name string) bool {
+		return confirmed[model] == connType
+	})
+	switch route.Verdict {
+	case ampproviders.AmpOnly:
+		return Refuse(safesend.ReasonUnsupported, "amp model %s: %s, so it is not run", model, route.Reason)
+	case ampproviders.Unknown:
+		return Refuse(safesend.ReasonUnsupported, "amp model %s: %s; `agentmux models discover` confirms it", model, route.Reason)
+	}
+	return nil
+}
+
+// confirmedAmpRoutes is the connection each Amp model's discovery check
+// was served by, from the model tests file.
+func confirmedAmpRoutes() map[string]string {
+	var st struct {
+		AmpRoutes map[string]struct {
+			Connection string `json:"connection"`
+		} `json:"amp_routes"`
+	}
+	out := map[string]string{}
+	if b, err := os.ReadFile(catalogue.ModelTestsPath(runas.CurrentUserHome())); err == nil && json.Unmarshal(b, &st) == nil {
+		for id, r := range st.AmpRoutes {
+			out[id] = r.Connection
+		}
+	}
+	return out
+}
 
 // ampModelPin checks an amp run's -model and -effort (AMUX-171). The
 // model is provider/name, passed as amp's -m; -mode and -model are one or

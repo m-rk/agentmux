@@ -75,6 +75,12 @@ type Report struct {
 	// AmpModels are the models Amp lets a mode use. Amp entries are
 	// modes, which an operator writes, so new ones are only reported.
 	AmpModels []string `json:"amp_models,omitempty"`
+	// AmpServed is how many Amp models a connected provider serves;
+	// AmpLeftOut how many only Amp itself serves, left out unchecked.
+	AmpServed  int `json:"amp_served,omitempty"`
+	AmpLeftOut int `json:"amp_left_out,omitempty"`
+	// WouldCheck is what a dry run would have run, one line each.
+	WouldCheck []string `json:"would_check,omitempty"`
 	// ModelProposals are the provider-first batches and retires
 	// (AMUX-171).
 	ModelProposals []ModelProposal `json:"model_proposals,omitempty"`

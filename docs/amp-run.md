@@ -218,8 +218,13 @@ refused quoting amp's own error, with no throwaway check thread first.
 - Per-run model: `sessions run -model <provider>/<name>` runs a model
   nobody wrote a mode for (AMUX-171), passed as amp's `-m`, which takes a
   `provider/name` model. Amp runs it on whichever provider connected to the
-  account serves it (a connected subscription or key, else Amp credits),
-  so Amp is the runner and that provider pays. `-model` replaces the mode;
+  account serves it, so Amp is the runner and that provider pays. A model
+  no connected provider serves would be billed to Amp credits, so it is
+  refused before anything starts (AMUX-172). The check reads the instance's
+  Amp connection list, which runs no model. A model the Claude or ChatGPT
+  subscription may serve (they have no model mapping) runs only once a
+  `models discover` check has confirmed that subscription served it. A
+  hand-written mode is not checked and works as before. `-model` replaces the mode;
   passing both is refused. `-effort low|medium|high|xhigh|max` goes with
   `-model` and is passed as `--effort` on a new thread only. A continue
   keeps the thread's own effort, and `-effort` without `-model` is

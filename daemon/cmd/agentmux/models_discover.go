@@ -22,7 +22,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/usagehook"
 )
 
-const modelsDiscoverUsage = "usage: agentmux models discover [-json] [-catalogue PATH] [-proposals PATH]\n       agentmux models accept [-catalogue PATH] [-proposals PATH] [-dry-run] all|ID..."
+const modelsDiscoverUsage = "usage: agentmux models discover [-json] [-dry-run] [-catalogue PATH] [-proposals PATH]\n       agentmux models accept [-catalogue PATH] [-proposals PATH] [-dry-run] all|ID..."
 
 // runModelsDiscover is `agentmux models discover`: ask each installed
 // runner what it offers, test each new model with one tiny run, and write
@@ -32,6 +32,7 @@ func runModelsDiscover(args []string) {
 	jsonOut := fs.Bool("json", false, "print the report as JSON")
 	catPath := fs.String("catalogue", catalogue.DefaultPath(), "model catalogue config path")
 	repPath := fs.String("proposals", discover.ReportPath(runas.CurrentUserHome()), "where the proposals are written")
+	dryRun := fs.Bool("dry-run", false, "list what would be checked and run none of it: only listing commands run, and nothing is saved")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, modelsDiscoverUsage)
@@ -44,6 +45,15 @@ func runModelsDiscover(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *dryRun {
+		rep := discoverDry(ctx, cfg, *repPath)
+		if *jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(rep)
+			return
+		}
+		printDryRun(os.Stdout, rep)
+		return
+	}
 	rep, err := discoverAndSave(ctx, cfg, *repPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "models discover: %v\n", err)
@@ -81,6 +91,40 @@ func discoverAndSave(ctx context.Context, cfg catalogue.Config, path string) (di
 		return rep, fmt.Errorf("saving proposals: %w", err)
 	}
 	return rep, nil
+}
+
+// discoverDry is discovery with every model run replaced by a line in
+// WouldCheck (AMUX-172): only listing commands run (model lists and
+// Amp's connection list, none of which uses a model), and neither the
+// report nor the test state is saved.
+func discoverDry(ctx context.Context, cfg catalogue.Config, path string) discover.Report {
+	prev, _ := discover.LoadReport(path)
+	home := runas.CurrentUserHome()
+	st := discover.LoadTestState(catalogue.ModelTestsPath(home))
+	health, _ := catalogue.LoadHealth(catalogue.HealthPath(home))
+	return discover.DryRun(ctx, discoverEnv(), cfg, prev, st, health.Providers)
+}
+
+func printDryRun(w io.Writer, rep discover.Report) {
+	fmt.Fprintln(w, "Dry run: nothing was run or saved.")
+	if len(rep.WouldCheck) == 0 {
+		fmt.Fprintln(w, "Would check nothing.")
+	} else {
+		fmt.Fprintf(w, "Would check %d, one at a time:\n", len(rep.WouldCheck))
+		for _, c := range rep.WouldCheck {
+			fmt.Fprintln(w, "  "+c)
+		}
+		fmt.Fprintln(w, "  (The Claude search steps after its first depend on its answers, so they are not listed.)")
+	}
+	fmt.Fprintf(w, "Amp: %d model(s) served by a connected provider; %d served only by Amp itself, left out unchecked.\n", rep.AmpServed, rep.AmpLeftOut)
+	for _, s := range rep.Seen {
+		if s.Runner == catalogue.RunnerAmp && strings.HasPrefix(s.Why, "skipped:") {
+			fmt.Fprintf(w, "  skipped %s: %s\n", s.Model, strings.TrimPrefix(s.Why, "skipped: "))
+		}
+	}
+	for _, e := range rep.Errors {
+		fmt.Fprintln(w, "  error: "+e)
+	}
 }
 
 // discoverDaily runs discovery from the hourly probe once a day, on a host

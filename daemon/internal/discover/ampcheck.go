@@ -27,7 +27,8 @@ type AmpChecker struct {
 var ampThreadID = regexp.MustCompile(`T-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // Check is ModelEnv.AmpCheck.
-func (c *AmpChecker) Check(ctx context.Context, model string) (string, *probe.Failure) {
+func (c *AmpChecker) Check(ctx context.Context, t probe.Target) (string, *probe.Failure) {
+	model := t.Model
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.thread == "" {

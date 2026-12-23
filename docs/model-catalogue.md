@@ -160,14 +160,25 @@ them as one batch per provider:
   (`opencode models --verbose`) covers every provider its user has signed
   in to, with names, families, release dates and efforts. A model with a
   price per use marks its provider per use.
-- Amp lists the models it can run. For each, discovery asks Amp which
-  connected provider serves it, with one tiny check run (`amp config
-  model-providers check-access`) on an empty private thread that is
-  archived afterwards. Only the connection type is read from the answer.
-  That type names the provider (a provider's `amp_connection`, else the
-  types discovery knows). A model no connection serves is billed in Amp
-  credits, under the provider `amp-credits`, per use. Each model is
-  checked once; the answer is kept.
+- Amp is only a runner (AMUX-172). An Amp model is offered only when a
+  provider the user connected to their Amp account serves it, and finding
+  that out spends no Amp credits. Discovery reads Amp's connection list
+  (`amp config model-providers list --json`, which runs no model), keeping
+  only each connection's type, active flag, priority and model mapping;
+  nothing else in it is read, kept or printed. As in Amp, the first active
+  connection, by priority, whose mapping includes a model serves it. The
+  Claude and ChatGPT subscriptions have no mapping: they serve the
+  Anthropic or OpenAI models that Claude Code or codex itself lists.
+  The connection type names the provider (a provider's `amp_connection`,
+  else the types discovery knows).
+  - A model no connected provider serves is Amp's own. It is never
+    listed, proposed or checked, only counted.
+  - A model that only a run could place, a run that might be billed to
+    Amp, is skipped and reported with the reason. For example, an
+    Anthropic model that Claude Code doesn't list, or any model while a
+    connection with no mapping of a kind discovery doesn't know is
+    active.
+  - If Amp's connection list can't be read, no Amp model is offered.
 - The same model from several runners is one model with each runner as a
   route.
 
@@ -179,7 +190,13 @@ unknown), so its models come in off. A configured model that a provider
 no longer lists is proposed as `retire`, which marks it `unavailable`.
 
 Only subscription providers are test-run, since a test on anything else
-would be billed. A provider's first pass tests all its models, one at a
+would be billed. A model is tested on a runner other than Amp when it has
+one. One reachable only through Amp is tested with one `amp config
+model-providers check-access` run on an empty private thread, archived
+afterwards, billed to the connected provider that serves it. Only the
+connection type is read from the answer. If a check is answered by Amp
+itself, against what the connections say, Amp checks stop for the rest of
+that run and the run says so. A provider's first pass tests all its models, one at a
 time. After that only new and failed ones are tested, 5 a day per
 provider. A provider that answers out of fuel, or that the hourly probe
 last found out of fuel, is left alone for the rest of the day. opencode
@@ -187,6 +204,11 @@ tests run with the user's normal opencode data, so the sign-in is never
 copied or moved. Each test runs in an empty folder, and the one session
 it made is deleted afterwards. A model whose test failed is not proposed.
 An untested subscription model waits for its test.
+
+`agentmux models discover -dry-run` lists every test and check a real run
+would make, and the Amp models left out or skipped. It runs only the
+listing commands, which use no model, and saves nothing. Use it before a
+first real run.
 
 Results are kept in `~/.local/state/agentmux/model-tests.json`:
 

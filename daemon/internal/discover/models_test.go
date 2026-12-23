@@ -52,9 +52,18 @@ func newModelFake() *modelFake {
 		ocEntry("subgo", "new-2", 0) + ocEntry("subgo", "new-free", 0) + ocEntry("payg", "pricey", 3) + ocEntry("oddco", "thing", 0)
 	f.outputs["amp plugins show-agent-options --json"] = `{"models":[
 	 {"id":"lab/new-1","capabilities":{"efforts":["high","max"]}},
+	 {"id":"lab/via-amp","capabilities":{"efforts":[]}},
 	 {"id":"other/credit-1","capabilities":{"efforts":[]}},
-	 {"id":"anth/claude-alpha-5-5","capabilities":{"efforts":["low"]}}]}`
-	f.ampConn = map[string]string{"lab/new-1": "model_provider_subgo", "anth/claude-alpha-5-5": "model_provider_claude_sub"}
+	 {"id":"anthropic/claude-alpha-5-5","capabilities":{"efforts":["low"]}},
+	 {"id":"anthropic/claude-unlisted","capabilities":{"efforts":[]}}]}`
+	// Connected: the Claude subscription (no mapping) and subgo, whose
+	// mapping names the Amp models it serves. other/credit-1 is Amp's own.
+	// The fields routing never reads (owner) must not matter.
+	f.outputs["amp config model-providers list --json"] = `[
+	 {"id":"c1","type":"model_provider_claude_sub","active":true,"priority":0,"config":{"owner":"someone"}},
+	 {"id":"c2","type":"model_provider_subgo","active":true,"priority":1,"config":{"modelMapping":"lab/new-1 -> new-1\nlab/via-amp -> via-amp\n"}},
+	 {"id":"c3","type":"model_provider_offline","active":false,"priority":2,"config":{"modelMapping":"other/credit-1"}}]`
+	f.ampConn = map[string]string{"lab/via-amp": "model_provider_subgo"}
 	return f
 }
 
@@ -66,7 +75,7 @@ func (f *modelFake) modelEnv() ModelEnv {
 			f.tries = append(f.tries, t)
 			return probe.Attempt{Err: &probe.Failure{Kind: catalogue.ErrKindQuota}}
 		}
-		if t.Runner == catalogue.RunnerOpencode {
+		if t.Runner == catalogue.RunnerOpencode || (t.Runner == catalogue.RunnerClaudeCode && t.Model == "claude-alpha-5-5") {
 			f.tries = append(f.tries, t)
 			if f.fail[t.Model] {
 				return probe.Attempt{Err: &probe.Failure{Kind: catalogue.ErrKindOther}}
@@ -75,9 +84,12 @@ func (f *modelFake) modelEnv() ModelEnv {
 		}
 		return try(ctx, t)
 	}
-	return ModelEnv{Env: env, AmpCheck: func(_ context.Context, m string) (string, *probe.Failure) {
-		f.ampCalls = append(f.ampCalls, m)
-		return f.ampConn[m], nil
+	return ModelEnv{Env: env, AmpCheck: func(_ context.Context, t probe.Target) (string, *probe.Failure) {
+		f.ampCalls = append(f.ampCalls, t.Model)
+		if t.Model == f.quotaAt {
+			return "", &probe.Failure{Kind: catalogue.ErrKindQuota}
+		}
+		return f.ampConn[t.Model], nil
 	}}
 }
 
@@ -146,21 +158,42 @@ func TestRunModelsProposesEveryProviderBatch(t *testing.T) {
 	if p := modelProposal(mps, "models:oddco"); p == nil || p.ProviderEntry.Billing != "" || !strings.Contains(p.Guessed, "nobody could say") {
 		t.Errorf("oddco: %+v", p)
 	}
-	// Amp's own credits are a provider of their own, per use.
-	if p := modelProposal(mps, "models:"+AmpCredits); p == nil || p.ProviderEntry.Billing != catalogue.BillingPerUse || batchModel(p, AmpCredits+"/credit-1") == nil {
-		t.Errorf("amp credits: %+v", p)
+	// A model only Amp itself serves is never listed, proposed or
+	// checked, and there is no provider for Amp's credits.
+	for _, mp := range mps {
+		for _, m := range mp.Models {
+			for _, r := range m.Runners {
+				if r.Model == "other/credit-1" {
+					t.Errorf("Amp's own model proposed: %+v", m)
+				}
+			}
+		}
 	}
-	// A model known only from an offering, reachable through Amp too, is
-	// proposed whole: the offering joins it as its claude-code route.
+	if rep.AmpLeftOut != 1 || rep.AmpServed != 3 {
+		t.Errorf("amp served %d, left out %d", rep.AmpServed, rep.AmpLeftOut)
+	}
+	// A model of a mapping-less subscription its runner lists is served
+	// by it: the offering joins it as its claude-code route.
 	c := batchModel(modelProposal(mps, "models:claude"), "claude/claude-alpha-5-5")
 	if c == nil || len(c.Runners) != 2 {
 		t.Errorf("claude via amp: %+v", c)
+	}
+	// One its runner does not list is skipped, reported, and not checked.
+	if !seen(rep, "anthropic/claude-unlisted", "skipped") {
+		t.Errorf("unlisted not reported: %+v", rep.Seen)
+	}
+	// A connected provider's model reachable only through Amp is checked
+	// on Amp, billed to that provider, and offered.
+	if v := batchModel(g, "subgo/via-amp"); v == nil || v.Runners[0].Runner != "amp" || v.Runners[0].Model != "lab/via-amp" {
+		t.Errorf("via-amp: %+v", v)
 	}
 	// Only judged providers retire: subgo's full list no longer has it.
 	if r := modelProposal(mps, "subgo/dropped-1"); r == nil || r.Kind != KindRetireModel {
 		t.Errorf("retire: %+v", mps)
 	}
-	if len(f.ampCalls) != 3 || len(st.AmpRoutes) != 3 {
+	// Only that one is checked: routing came from the connection list,
+	// and a model with another runner is tested there.
+	if strings.Join(f.ampCalls, ",") != "lab/via-amp" || st.AmpRoutes["lab/via-amp"].Connection != "model_provider_subgo" {
 		t.Errorf("amp checks: %v", f.ampCalls)
 	}
 
@@ -196,9 +229,8 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 			tested = append(tested, tr.Model)
 		}
 	}
-	// new-1 passed its Amp check, which counts as its test; new-2
-	// answers out of fuel, and nothing after it is tried.
-	if strings.Join(tested, ",") != "subgo/kept-1,subgo/new-2" {
+	// new-2 answers out of fuel, and nothing after it is tried.
+	if strings.Join(tested, ",") != "subgo/kept-1,subgo/new-1,subgo/new-2" {
 		t.Errorf("tested %v", tested)
 	}
 	if st.FirstPass["subgo"] != "" || st.OutOfFuel["subgo"] == "" {
@@ -330,11 +362,11 @@ func TestAmpCheckerReadsOnlyTheConnection(t *testing.T) {
 		}
 		return []byte(`{"ok":true,"modelRouting":{"connectionType":"model_provider_x","connection":{"owner":"someone"}}}`), nil
 	}}
-	conn, fail := c.Check(context.Background(), "lab/m")
+	conn, fail := c.Check(context.Background(), probe.Target{Model: "lab/m"})
 	if fail != nil || conn != "model_provider_x" {
 		t.Errorf("check: %q %+v", conn, fail)
 	}
-	if _, fail := c.Check(context.Background(), "bad/m"); fail == nil || fail.Kind != catalogue.ErrKindQuota {
+	if _, fail := c.Check(context.Background(), probe.Target{Model: "bad/m"}); fail == nil || fail.Kind != catalogue.ErrKindQuota {
 		t.Errorf("quota: %+v", fail)
 	}
 	if len(calls) != 3 || !strings.Contains(calls[1], "--thread T-11111111-2222-4333-8444-555555555555") {
@@ -343,3 +375,72 @@ func TestAmpCheckerReadsOnlyTheConnection(t *testing.T) {
 }
 
 var _ = time.Second
+
+func TestRunModelsAmpCheckServedByAmpStops(t *testing.T) {
+	f := newModelFake()
+	f.outputs["amp plugins show-agent-options --json"] = `{"models":[{"id":"lab/via-amp"},{"id":"lab/via-amp-2"}]}`
+	f.outputs["amp config model-providers list --json"] = `[{"type":"model_provider_subgo","active":true,"priority":0,"config":{"modelMapping":"lab/via-amp\nlab/via-amp-2"}}]`
+	f.ampConn = map[string]string{} // every check answers as Amp itself
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), f.modelEnv(), mustParse(t, modelsCatalogue), &st, &rep)
+	if strings.Join(f.ampCalls, ",") != "lab/via-amp" {
+		t.Errorf("checks after Amp served one: %v", f.ampCalls)
+	}
+	found := false
+	for _, e := range rep.Errors {
+		found = found || strings.Contains(e, "Amp checks stopped")
+	}
+	if !found {
+		t.Errorf("not reported: %v", rep.Errors)
+	}
+	g := modelProposal(mps, "models:subgo")
+	if batchModel(g, "subgo/via-amp") != nil || batchModel(g, "subgo/via-amp-2") != nil {
+		t.Errorf("proposed after Amp served the check: %+v", g)
+	}
+	if st.FirstPass["subgo"] != "" {
+		t.Error("first pass marked finished")
+	}
+}
+
+func TestRunModelsAmpUnreadableConnectionsOffersNothing(t *testing.T) {
+	f := newModelFake()
+	delete(f.outputs, "amp config model-providers list --json")
+	st := LoadTestState("/nonexistent")
+	rep := Report{}
+	mps := RunModels(context.Background(), f.modelEnv(), mustParse(t, modelsCatalogue), &st, &rep)
+	for _, mp := range mps {
+		for _, m := range mp.Models {
+			for _, r := range m.Runners {
+				if r.Runner == "amp" {
+					t.Errorf("amp route offered without the connection list: %+v", m)
+				}
+			}
+		}
+	}
+	if len(f.ampCalls) != 0 {
+		t.Errorf("checked: %v", f.ampCalls)
+	}
+}
+
+func TestDryRunListsChecksAndRunsNone(t *testing.T) {
+	f := newModelFake()
+	env := f.modelEnv().Env
+	ran := 0
+	env.Try = func(context.Context, probe.Target) probe.Attempt { ran++; return probe.Attempt{} }
+	rep := DryRun(context.Background(), env, mustParse(t, modelsCatalogue), Report{}, LoadTestState("/nonexistent"), nil)
+	if ran != 0 || len(f.ampCalls) != 0 {
+		t.Fatalf("dry run ran %d tries, %d amp checks", ran, len(f.ampCalls))
+	}
+	all := strings.Join(rep.WouldCheck, "\n")
+	for _, want := range []string{"opencode: test subgo/new-1 (subgo)", "amp: check-access lab/via-amp (subgo"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in:\n%s", want, all)
+		}
+	}
+	for _, never := range []string{"other/credit-1", "claude-unlisted", "payg/", "oddco/"} {
+		if strings.Contains(all, never) {
+			t.Errorf("would check %q:\n%s", never, all)
+		}
+	}
+}

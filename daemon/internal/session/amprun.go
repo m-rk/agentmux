@@ -1079,6 +1079,12 @@ func ampLogTailFrom(logPath string, from int64) string {
 type AmpFakeSpawn struct {
 	// Argv is the argv the fake was asked to spawn.
 	Argv []string
+	// Connections is what the fake `amp config model-providers list
+	// --json` prints (AMUX-172); by default one connection serving
+	// subco/mdl-2.
+	Connections string
+	// ConnectionsRead counts the reads of it.
+	ConnectionsRead int
 	// Instance is the instance the fake was asked to spawn for — the
 	// identity ops.Run stamps on the run child (see AmpRunEnv).
 	Instance string
@@ -1150,6 +1156,7 @@ func AmpSwapSpawnForTest(threadID string, spawnLog []byte, checkErr error) (rest
 	fake = &AmpFakeSpawn{}
 	oldStart, oldCheck, oldRename := ampStartNew, checkAmpMode, renameAmpThread
 	oldUnarchive, oldStop, oldRetitle := unarchiveAmpThread, stopAmpRun, retitleSpawn
+	oldConns := ampConnectionsList
 	ampStartNew = func(_ context.Context, instance, _ string, argv []string, _ string, logPath string) (*os.Process, error) {
 		fake.Argv = append([]string(nil), argv...)
 		fake.Instance = instance
@@ -1191,6 +1198,11 @@ func AmpSwapSpawnForTest(threadID string, spawnLog []byte, checkErr error) (rest
 		// CheckAmpMode here would recurse into this fake).
 		return oldCheck(context.Background(), "", mode)
 	}
+	fake.Connections = `[{"type":"model_provider_subco","active":true,"priority":0,"config":{"modelMapping":"subco/mdl-2"}}]`
+	ampConnectionsList = func(_ context.Context, _ string) ([]byte, error) {
+		fake.ConnectionsRead++
+		return []byte(fake.Connections), nil
+	}
 	renameAmpThread = func(_ context.Context, _, _, title string) {
 		fake.RenameSeen = true
 		fake.Renamed = title
@@ -1214,6 +1226,7 @@ func AmpSwapSpawnForTest(threadID string, spawnLog []byte, checkErr error) (rest
 		ampStartNew, checkAmpMode, renameAmpThread = oldStart, oldCheck, oldRename
 		unarchiveAmpThread, stopAmpRun = oldUnarchive, oldStop
 		retitleSpawn = oldRetitle
+		ampConnectionsList = oldConns
 	}, fake
 }
 
@@ -1576,4 +1589,26 @@ func checkAmpModeImpl(_ context.Context, _ string, mode string) error {
 		return fmt.Errorf("amp mode %q contains a line break or NUL byte", mode)
 	}
 	return nil
+}
+
+// ampConnectionsList is the connection-list var: production reads amp's
+// list as the instance's own amp account, tests swap it through
+// AmpSwapForTest.
+var ampConnectionsList = ampConnectionsImpl
+
+func ampConnectionsImpl(ctx context.Context, envFile string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd, err := ampRunCommand(ctx, envFile, []string{"config", "model-providers", "list", "--json"})
+	if err != nil {
+		return nil, err
+	}
+	return cmd.Output()
+}
+
+// AmpConnections returns `amp config model-providers list --json` for the
+// instance's amp account (AMUX-172). It runs no model. The caller reads
+// only routing fields from it (see ampproviders) and never prints it.
+func AmpConnections(ctx context.Context, envFile string) ([]byte, error) {
+	return ampConnectionsList(ctx, envFile)
 }

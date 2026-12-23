@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
+	"github.com/m-rk/agentmux/daemon/internal/catalogue"
 	"github.com/m-rk/agentmux/daemon/internal/discovery"
 	"github.com/m-rk/agentmux/daemon/internal/safesend"
 	"github.com/m-rk/agentmux/daemon/internal/session"
@@ -828,5 +829,49 @@ func TestRunAmpModelRejectedSaysModel(t *testing.T) {
 	wantReason(t, rerr, safesend.ReasonInvalid)
 	if !strings.Contains(AsError(rerr).Detail, `amp rejected model "subco/mdl-2"`) {
 		t.Fatalf("detail: %v", rerr)
+	}
+}
+
+// An Amp -model runs only when a provider connected to the instance's
+// Amp account serves it (AMUX-172): one only Amp serves, or one nobody
+// can place without a run, is refused before anything spawns.
+func TestRunAmpModelNeedsConnectedProvider(t *testing.T) {
+	newRunEnv(t, "AGENTMUX_AMP_MODE=high")
+	restore, fake := session.AmpSwapForTest("T-88888888-8888-4888-8888-888888888888", nil)
+	defer restore()
+	fake.Connections = `[{"type":"model_provider_claude_sub","active":true,"priority":0,"config":{}},
+	 {"type":"model_provider_subco","active":true,"priority":1,"config":{"modelMapping":"subco/mdl-2"}}]`
+	for model, want := range map[string]string{
+		"other/own-1":          "no connected provider serves it",
+		"anthropic/claude-new": "discover",
+	} {
+		_, rerr := Env{}.Run(context.Background(), RunRequest{Address: localAddr(""), Text: "hi", Model: model})
+		wantReason(t, rerr, safesend.ReasonUnsupported)
+		if !strings.Contains(AsError(rerr).Detail, want) {
+			t.Errorf("%s: %v", model, rerr)
+		}
+	}
+	if len(fake.Argv) != 0 {
+		t.Fatalf("a refused model spawned amp: %q", fake.Argv)
+	}
+	// Once discovery's check confirmed the subscription served it, it runs.
+	home := os.Getenv("HOME")
+	path := catalogue.ModelTestsPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"models":{},"amp_routes":{"anthropic/claude-new":{"connection":"model_provider_claude_sub"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Env{}).Run(context.Background(), RunRequest{Address: localAddr(""), Text: "hi", Model: "anthropic/claude-new"}); err != nil {
+		t.Fatalf("confirmed model refused: %v", err)
+	}
+	// A hand-written mode never reads the connections.
+	reads := fake.ConnectionsRead
+	if _, err := (Env{}).Run(context.Background(), RunRequest{Address: localAddr(""), Text: "hi"}); err != nil {
+		t.Fatalf("mode run: %v", err)
+	}
+	if fake.ConnectionsRead != reads {
+		t.Error("a mode run read the connection list")
 	}
 }
