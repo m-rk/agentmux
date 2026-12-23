@@ -497,22 +497,9 @@ func retireOrRestore(cfg catalogue.Config, runner string, listed func(model stri
 	}
 }
 
-var versionPattern = regexp.MustCompile(`\d+(?:[.-]\d+)*`)
+func baseKey(model string) string { return catalogue.LineKey(model) }
 
-// baseKey is a model id without its version: mdl-6.1-sun -> mdl-sun.
-func baseKey(model string) string {
-	s := versionPattern.ReplaceAllString(model, "")
-	s = regexp.MustCompile(`-+`).ReplaceAllString(s, "-")
-	return strings.Trim(s, "-")
-}
-
-// version is the first number run of a model id, dotted: 5-6 -> 5.6.
-func version(model string) string {
-	if i := strings.LastIndex(model, "/"); i >= 0 {
-		model = model[i+1:]
-	}
-	return strings.ReplaceAll(versionPattern.FindString(model), "-", ".")
-}
+func version(model string) string { return catalogue.ModelVersion(model) }
 
 func provider(model string) string {
 	p, _, _ := strings.Cut(model, "/")
@@ -544,19 +531,7 @@ func template(cfg catalogue.Config, runner, model, prov string) (catalogue.Offer
 	return any, []string{"tier"}
 }
 
-// newer compares the version numbers of two model ids.
-func newer(a, b string) bool {
-	pa, pb := strings.Split(version(a), "."), strings.Split(version(b), ".")
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		var x, y int
-		fmt.Sscan(pa[i], &x)
-		fmt.Sscan(pb[i], &y)
-		if x != y {
-			return x > y
-		}
-	}
-	return len(pa) > len(pb)
-}
+func newer(a, b string) bool { return catalogue.NewerVersion(a, b) }
 
 func newOffering(tpl catalogue.Offering, runner, model, id string) catalogue.Offering {
 	o := catalogue.Offering{

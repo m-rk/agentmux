@@ -13,6 +13,7 @@ import (
 	"github.com/m-rk/agentmux/daemon/internal/hostsconfig"
 	"github.com/m-rk/agentmux/daemon/internal/modelsource"
 	"github.com/m-rk/agentmux/daemon/internal/probe"
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
 const modelsUsage = "usage: agentmux models list [-json] [-config PATH] [-catalogue PATH] [-hosts PATH]\n       agentmux models probe [-json] [-host H] [-catalogue PATH]\n       agentmux models discover [-json] [-catalogue PATH] [-proposals PATH]\n       agentmux models accept [-catalogue PATH] [-proposals PATH] [-dry-run] all|ID..."
@@ -63,7 +64,7 @@ func runModelsCmd(args []string) {
 	}
 	ctx := context.Background()
 	reports := checkHosts(ctx, cfg.Hosts(), time.Now(), localRunnerProbe, gatewayRunnerProbe(*hostsPath, cfg))
-	cat := catalogue.Build(cfg, reports, address.LocalHostName())
+	cat := catalogue.Build(cfg, reports, address.LocalHostName(), catalogue.LoadModelTests(catalogue.ModelTestsPath(runas.CurrentUserHome())))
 	readFuel(ctx, &cat, catalogue.LocalRunners()[catalogue.RunnerAmp], catalogue.AmpChatGPTSubscription)
 	providers := probe.Rows(cfg, reports, address.LocalHostName())
 	if *jsonOut {
@@ -103,6 +104,35 @@ func printCatalogue(cat catalogue.Catalogue, providers []catalogue.ProviderHealt
 				status = "unavailable: " + a.Reason
 			}
 			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID, o.Runner, name, o.Tier, o.Fuel, a.Host, status, probeColumn(health, provider, a.Host))
+		}
+	}
+	printModels(cat)
+}
+
+// printModels is the plain-text provider-first view: one line per model,
+// runner and host (AMUX-171).
+func printModels(cat catalogue.Catalogue) {
+	for _, m := range cat.Models {
+		state := "on"
+		if !m.Enabled {
+			state = "off: " + m.OffReason
+		}
+		older := ""
+		if m.Older {
+			older = " (older)"
+		}
+		for _, r := range m.Runners {
+			def := ""
+			if r.Default {
+				def = "*"
+			}
+			for _, a := range r.Hosts {
+				status := "available"
+				if !a.Available {
+					status = "unavailable: " + a.Reason
+				}
+				fmt.Printf("model\t%s%s\t%s%s\tfuel %s\t%s\t%s\ttest %s\t%s\t%s\n", m.ID, older, r.Runner, def, m.Fuel, m.Billing, state, m.Test, a.Host, status)
+			}
 		}
 	}
 }

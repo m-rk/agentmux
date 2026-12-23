@@ -20,7 +20,7 @@ func TestBuildNeverDropsAFailedHost(t *testing.T) {
 		"local": {Runners: map[string]bool{"codex": true}, CheckedAt: now},
 		"far":   {Err: "host unreachable", CheckedAt: now},
 		"bare":  {Runners: map[string]bool{"codex": false}, CheckedAt: now},
-	}, "box1")
+	}, "box1", nil)
 	av := cat.Offerings[0].Availability
 	if len(av) != 4 {
 		t.Fatalf("got %d results: %+v", len(av), av)

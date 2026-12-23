@@ -174,8 +174,17 @@ func (c Config) Hosts() []string {
 // caller reads. Every configured host of every offering gets a result: a
 // host with no report, or whose check failed, is unavailable with the
 // reason, never omitted.
-func Build(c Config, reports map[string]HostReport, localName string) Catalogue {
+//
+// tests are the last tiny run of each model, by model id; nil is none.
+func Build(c Config, reports map[string]HostReport, localName string, tests map[string]ModelTest) Catalogue {
 	cat := Catalogue{Version: FormatVersion, Fuel: c.Fuel, Offerings: make([]Offering, 0, len(c.Offerings))}
+	cat.Models, cat.Providers = buildModels(c, reports, localName, tests)
+	if cat.Models == nil {
+		cat.Models = []Model{}
+	}
+	if cat.Providers == nil {
+		cat.Providers = []ProviderInfo{}
+	}
 	for _, o := range c.Offerings {
 		if o.Icon == "" {
 			o.Icon = IconKey(o.Runner)

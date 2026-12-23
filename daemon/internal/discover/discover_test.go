@@ -287,7 +287,7 @@ func TestAcceptEditsInPlace(t *testing.T) {
 	if len(cfg.Offerings) != 7 {
 		t.Errorf("entries = %d", len(cfg.Offerings))
 	}
-	cat := catalogue.Build(cfg, map[string]catalogue.HostReport{"local": {Runners: map[string]bool{"codex": true}}}, "")
+	cat := catalogue.Build(cfg, map[string]catalogue.HostReport{"local": {Runners: map[string]bool{"codex": true}}}, "", nil)
 	for _, o := range cat.Offerings {
 		if o.ID == "codex-mdl-5-old" && (o.Availability[0].Available || !strings.Contains(o.Availability[0].Reason, "no longer lists")) {
 			t.Errorf("retired entry: %+v", o.Availability)

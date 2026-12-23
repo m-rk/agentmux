@@ -56,6 +56,94 @@ command.
   it; `models accept` sets it.
 - Fields are only ever added. Readers must ignore fields they don't know.
 
+## Models, providers and runners
+
+Next to `offerings`, the catalogue has a provider-first view (`providers`
+and `models`). A **provider** is whoever bills a model's use, so it decides
+the fuel. A **model** belongs to one provider. A **runner** is what reaches
+it, and one model lists every runner that can, with one marked as the
+default. Amp is a runner, never a provider: a model reached through Amp is
+billed by whichever connected provider serves it.
+
+```json
+{
+  "providers": [
+    {"id": "subco", "label": "Sub Co", "fuel": "subco", "billing": "subscription",
+     "trains_on_prompts": false, "hosted_in": "somewhere", "runners": ["amp", "opencode"]}
+  ],
+  "models": [
+    {
+      "id": "subco/example-2",
+      "provider": "subco",
+      "model": "example-2",
+      "label": "Example 2",
+      "maker": "example-lab",
+      "family": "example",
+      "version": "2",
+      "release_date": "2026-05-01",
+      "older": false,
+      "efforts": ["low", "medium", "high"],
+      "tier": "hard",
+      "fuel": "subco",
+      "billing": "subscription",
+      "trains_on_prompts": false,
+      "hosted_in": "somewhere",
+      "enabled": true,
+      "test": "ok",
+      "tested_at": "2026-06-01T00:00:00Z",
+      "runners": [
+        {"runner": "opencode", "icon": "opencode", "default": true,
+         "launch": {"runner": "opencode", "model": "subco/example-2"},
+         "hosts": [{"host": "local", "label": "box-1", "available": true}],
+         "offering_id": "oc-example"},
+        {"runner": "amp", "icon": "amp", "default": false,
+         "launch": {"runner": "amp", "model": "example-lab/example-2"},
+         "hosts": [{"host": "local", "available": false, "reason": "amp is not installed"}]}
+      ]
+    }
+  ]
+}
+```
+
+- `id` is `provider/model` and is stable. `launch` is what to pass to start
+  it on that runner: runners name one model differently. `launch.mode` is
+  set instead of `launch.model` only when Amp can reach a model through a
+  mode alone.
+- `older`: a newer model of the same line from the same provider exists
+  (by release date, else version). Pickers can fold these away.
+- `billing`: `subscription`, `per-use` or `unknown` (nobody could say who
+  pays, so it counts as per use).
+- `enabled` false with `off_reason`: turned off by hand, or by default
+  because the model bills per use (or `unknown`) or its provider trains on
+  prompts. Such models stay off until turned on in config.
+- `test`: the last tiny run, `ok`, `failed` (with `test_reason`) or
+  `untested`.
+- `runners[].hosts` has the same shape as an offering's `hosts`, with the
+  reason the model can't start there.
+- `offering_id`: the hand-written offering this route is. Every offering
+  that names a model also shows up here, kept on, so saved choices keep
+  working. Amp mode offerings name no model and stay in `offerings` only.
+
+In config, accepted models and what is known of their providers live in
+two sections of `catalogue.yaml`:
+
+```yaml
+providers:
+  - id: subco
+    billing: subscription          # or per-use; omitted is unknown
+    trains_on_prompts: ["*-free"]  # model-name globs; "*" is all
+    hosted_in: somewhere
+models:
+  - provider: subco
+    model: example-2
+    label: Example 2
+    release_date: "2026-05-01"
+    enabled: true                  # omit for the default rules
+    runners:
+      - {runner: opencode, model: subco/example-2}
+      - {runner: amp, model: example-lab/example-2, default: true}
+```
+
 ### Launching a speed
 
 An offering's `speeds` are what a launch may ask for. For a Claude offering,

@@ -154,6 +154,10 @@ type FuelTank struct {
 type Config struct {
 	Offerings []Offering `yaml:"offerings"`
 	Fuel      []FuelTank `yaml:"fuel,omitempty"`
+	// Providers and Models are the provider-first catalogue (AMUX-171):
+	// accepted models and what is known of who bills them.
+	Providers []ProviderConfig `yaml:"providers,omitempty"`
+	Models    []ModelConfig    `yaml:"models,omitempty"`
 }
 
 // Catalogue is what `agentmux models list -json` carries under the
@@ -162,6 +166,10 @@ type Catalogue struct {
 	Version   int        `json:"version"`
 	Offerings []Offering `json:"offerings"`
 	Fuel      []FuelTank `json:"fuel,omitempty"`
+	// Providers and Models are the provider-first view (AMUX-171): every
+	// model once, with the runners that reach it. Offerings are unchanged.
+	Providers []ProviderInfo `json:"providers"`
+	Models    []Model        `json:"models"`
 }
 
 // DefaultPath is ~/.config/agentmux/catalogue.yaml.
@@ -247,6 +255,9 @@ func (c Config) Validate() error {
 		if len(o.Hosts) == 0 {
 			return fmt.Errorf("catalogue: %s: hosts is required", who)
 		}
+	}
+	if err := validateModels(c); err != nil {
+		return err
 	}
 	for _, f := range c.Fuel {
 		if f.CapPercent < 0 || f.CapPercent > 100 {
