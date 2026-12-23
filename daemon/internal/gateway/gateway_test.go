@@ -968,3 +968,15 @@ func TestDryRunTemplatePassesThrough(t *testing.T) {
 		t.Errorf("ungranted templated run: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// TestRunStuckNamesTheMessage: a run refused as stuck says over the wire
+// which message is in the input box.
+func TestRunStuckNamesTheMessage(t *testing.T) {
+	h := newHarness(t, all("run"))
+	h.backend.runErr = &ops.Error{Reason: safesend.ReasonStuck, Detail: "still there", StuckSHA256: "abc123"}
+	rec := h.post("run", `{"address":"a@hostA","text":"x"}`)
+	var er gatewayapi.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &er); err != nil || er.Error != *h.backend.runErr.(*ops.Error) {
+		t.Fatalf("reply %s, %v", rec.Body, err)
+	}
+}

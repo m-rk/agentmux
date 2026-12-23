@@ -30,6 +30,10 @@ type boxDaemon struct {
 	typing     sync.Mutex
 
 	mu        sync.Mutex
+	deaf      int    // how many more Enters are ignored
+	label     string // shown in place of the box's text, if set
+	started   time.Time
+	enters    int // presses after a paste's own
 	box       string
 	busyUntil time.Time
 	submitted []string
@@ -37,7 +41,11 @@ type boxDaemon struct {
 }
 
 func (d *boxDaemon) ListInstances(context.Context, *pb.ListInstancesRequest) (*pb.ListInstancesResponse, error) {
-	return (&draftDaemon{}).ListInstances(nil, nil)
+	res, err := (&draftDaemon{}).ListInstances(nil, nil)
+	if !d.started.IsZero() {
+		res.Instances[0].StartedAtUnix = d.started.Unix()
+	}
+	return res, err
 }
 
 func (d *boxDaemon) ViewPane(context.Context, *pb.ViewPaneRequest) (*pb.ViewPaneResponse, error) {
@@ -48,7 +56,11 @@ func (d *boxDaemon) ViewPane(context.Context, *pb.ViewPaneRequest) (*pb.ViewPane
 	if time.Now().Before(d.busyUntil) {
 		footer += " · esc to interrupt"
 	}
-	return &pb.ViewPaneResponse{Content: "⏺ Done.\n" + rule + "\n❯ " + d.box + "\n" + rule + "\n" + footer + "\n"}, nil
+	box := strings.ReplaceAll(d.box, "\n", "\n  ")
+	if d.label != "" && box != "" {
+		box = d.label
+	}
+	return &pb.ViewPaneResponse{Content: "⏺ Done.\n" + rule + "\n❯ " + box + "\n" + rule + "\n" + footer + "\n"}, nil
 }
 
 func (d *boxDaemon) SendText(_ context.Context, req *pb.SendTextRequest) (*pb.SendTextResponse, error) {
@@ -66,9 +78,30 @@ func (d *boxDaemon) SendText(_ context.Context, req *pb.SendTextRequest) (*pb.Se
 	time.Sleep(300 * time.Millisecond)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.submitted = append(d.submitted, d.box)
-	d.box, d.busyUntil = "", time.Now().Add(d.turn)
+	d.enter()
 	return &pb.SendTextResponse{Ok: true}, nil
+}
+
+func (d *boxDaemon) enter() {
+	if d.deaf > 0 {
+		d.deaf--
+		return
+	}
+	if d.box != "" {
+		d.submitted = append(d.submitted, d.box)
+		d.box, d.busyUntil = "", time.Now().Add(d.turn)
+	}
+}
+
+func (d *boxDaemon) SendKeys(_ context.Context, req *pb.SendKeysRequest) (*pb.SendKeysResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(req.Keys) != 1 || req.Keys[0] != "Enter" {
+		return &pb.SendKeysResponse{Message: "not an Enter"}, nil
+	}
+	d.enters++
+	d.enter()
+	return &pb.SendKeysResponse{Ok: true}, nil
 }
 
 func (d *boxDaemon) set(box string, busy time.Duration) {

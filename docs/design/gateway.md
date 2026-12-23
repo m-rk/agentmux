@@ -269,6 +269,23 @@ Each phase is shippable and useful alone.
      text goes in as one bracketed paste through the daemon's new `SendText`
      RPC (so newlines don't submit early), then Enter. `confirmed` is true
      when the session is seen starting a turn within `-confirm` (15 s).
+     Nothing is typed into a session until it has been up for 10 s, since
+     one that has just started draws its input box before it listens to it.
+   - A Claude Code send is only reported as delivered once its text has left
+     the input box. While the box holds exactly that text, Enter is pressed
+     again every 2 s, up to four times. If it still won't go, the send (or
+     `sessions run`) is refused as `stuck`, with `stuck_sha256` naming the
+     message by its hash in the audit log. The next send that finds exactly
+     that message in the box submits it before anything else: if it is the
+     same message, that counts as the send and nothing is pasted again;
+     otherwise the earlier message gets its own audit line, with its own
+     hash and correlation, and the new one follows as usual. If the earlier
+     one still won't go, the new send is refused as `stuck` with the earlier
+     one's `stuck_sha256`. Text that agentmux didn't paste, or that someone
+     has changed since, is a `draft` and is never touched. The record of the
+     last paste is `~/.agentmux/<instance>/unsent.json` (0600), hashes only.
+     The input boxes of opencode and kilo can't be read, so their sends
+     aren't checked this way.
    - amp: the send resumes the instance's thread through the `run` path
      (the address's thread suffix, else its current thread — newest
      `sessions run` log, else the newest thread listed on its runner),
@@ -334,7 +351,8 @@ Each phase is shippable and useful alone.
    Reasons, stable: `invalid`, `not_found`, `not_local`, `dead`, `busy`
    (retryable), `prompt` (needs a person), `draft` (unsent text stayed in
    the input box for a second; retryable, as it often clears by itself, and
-   each try checks again), `unsupported`, `failed` (retryable). Readiness comes
+   each try checks again), `stuck` (a message agentmux pasted won't leave the
+   input box; retryable, and a retry never pastes it twice), `unsupported`, `failed` (retryable). Readiness comes
    from the pane: each TUI's busy footer, Claude's numbered choice menu or
    "Esc to cancel", opencode/kilo permission dialogs, and Claude's input
    box: only text between the ─ rules around its ❯ line counts as a draft,

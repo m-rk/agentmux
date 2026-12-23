@@ -19,10 +19,9 @@ const (
 	// sendDraftRecheck is how long unsent text must stay before it is
 	// refused as a draft.
 	sendDraftRecheck = time.Second
-	// sendSettle is how long the input is held after a submit for the turn
-	// to show; sendSettleMax, if the message still sits in the box.
-	sendSettle    = time.Second
-	sendSettleMax = 3 * time.Second
+	// sendSettle is how long the input is held after a submit, once the
+	// message has left the box, for the turn to show.
+	sendSettle = time.Second
 )
 
 // sendHome is where an instance's send locks live, given its user's home.
@@ -38,6 +37,7 @@ type sendTurn struct {
 	home     string
 	owner    *user.User // set when running as root for another user
 	instance string
+	audit    string              // the instance's send audit log
 	ticket   *session.SendTicket // nil: not queued
 	unlock   func()              // nil: the input is not held
 }
@@ -47,7 +47,7 @@ func newSendTurn(instance string) (*sendTurn, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &sendTurn{home: sendHome(src.Home), instance: instance}
+	t := &sendTurn{home: sendHome(src.Home), instance: instance, audit: auditLog(src.Home)}
 	if os.Geteuid() == 0 && src.RunUser != "" {
 		if u, err := user.Lookup(src.RunUser); err == nil {
 			t.owner = u

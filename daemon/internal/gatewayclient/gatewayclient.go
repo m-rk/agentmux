@@ -31,7 +31,7 @@ const (
 	CreateTimeout = 3 * time.Minute
 	// SendMargin is added to a send's wait+confirm for the round trip and the
 	// server's own checks.
-	SendMargin = 30 * time.Second
+	SendMargin = time.Minute
 	// MaxResponseBytes caps what is read from a gateway reply.
 	MaxResponseBytes = 16 << 20
 	// DialTimeout bounds connecting to a gateway. A host that is off the
@@ -186,7 +186,7 @@ func (c *Client) Send(ctx context.Context, req gatewayapi.SendRequest) gatewayap
 		e := ops.AsError(err)
 		return gatewayapi.SendResponse{
 			Address: req.Address, Reason: e.Reason, Retryable: e.Reason.Retryable(),
-			Detail: e.Detail, Correlation: req.Correlation,
+			Detail: e.Detail, StuckSHA256: e.StuckSHA256, Correlation: req.Correlation,
 		}
 	}
 	return out

@@ -40,14 +40,17 @@ type SendRequest struct {
 
 // SendResult is the outcome, on success and on refusal.
 type SendResult struct {
-	OK          bool            `json:"ok"`
-	Address     string          `json:"address"`
-	Agent       string          `json:"agent,omitempty"`
-	Thread      string          `json:"thread,omitempty"`
-	Reason      safesend.Reason `json:"reason,omitempty"`
-	Retryable   bool            `json:"retryable,omitempty"`
-	Detail      string          `json:"detail,omitempty"`
-	SubmittedAt *time.Time      `json:"submitted_at,omitempty"`
+	OK        bool            `json:"ok"`
+	Address   string          `json:"address"`
+	Agent     string          `json:"agent,omitempty"`
+	Thread    string          `json:"thread,omitempty"`
+	Reason    safesend.Reason `json:"reason,omitempty"`
+	Retryable bool            `json:"retryable,omitempty"`
+	Detail    string          `json:"detail,omitempty"`
+	// StuckSHA256 goes with ReasonStuck: the audit log's sha256 of the
+	// message that won't leave the input box, this one or an earlier one.
+	StuckSHA256 string     `json:"stuck_sha256,omitempty"`
+	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
 	// Confirmed is true when the session was seen to start a turn after the
 	// submit (or an amp resume's run reports the worker running). False
 	// means submitted but not observed, not that it failed.
@@ -127,6 +130,7 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 		if err != nil {
 			r := AsError(err)
 			res.OK, res.Reason, res.Retryable, res.Detail = false, r.Reason, r.Reason.Retryable(), r.Detail
+			res.StuckSHA256 = r.StuckSHA256
 		} else {
 			res.OK = true
 		}
@@ -227,7 +231,9 @@ func checkAuditWritable(path string) error {
 }
 
 // sendTmux delivers to a TUI agent through the local daemon: check the pane,
-// paste as one message, submit, then watch for the turn starting. Sends to
+// paste as one message, submit, see that it has left the input box, then
+// watch for the turn starting. A message of agentmux's own that an earlier
+// send left stuck in the box is submitted first. Sends to
 // one session take turns (see sendTurn): the check and the paste are one step
 // that nothing else typing into the session can come between.
 func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req SendRequest, res *SendResult) error {
@@ -241,10 +247,13 @@ func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req 
 	if err != nil {
 		return err
 	}
-	live := false
+	live, started := false, time.Time{}
 	for _, inst := range instances {
 		if inst.Name == instance {
 			live = inst.Status != pb.Status_STATUS_DEAD && inst.TmuxSession != ""
+			if inst.StartedAtUnix > 0 {
+				started = time.Unix(inst.StartedAtUnix, 0)
+			}
 		}
 	}
 	if !live {
@@ -267,6 +276,15 @@ func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req 
 	turnDeadline := start.Add(max(req.Wait, sendTurnGrace))
 	var draftSince time.Time
 	midturn := false
+	// resent is set when this very message was stuck in the box already and
+	// has now gone: there is nothing left to paste.
+	resent := false
+	entry := safesend.AuditEntry{Principal: req.By, Via: req.Via, From: req.From, Correlation: req.Correlation}
+	entry.Bytes, entry.SHA256 = safesend.Digest(message)
+	if entry.Via == "" {
+		entry.Via = "run"
+	}
+	entry.Address = address.Address{Instance: instance, Host: address.LocalHostName()}.String()
 ready:
 	for {
 		mine, err := turn.take()
@@ -310,8 +328,20 @@ ready:
 			}
 			continue
 		}
+		if state == safesend.StateReady || state == safesend.StateBusy {
+			if _, unsent := safesend.UnsentDigest(agent, pane.Content); !unsent {
+				turn.forget()
+			}
+		}
 		switch state {
 		case safesend.StateReady:
+			if young := sendStartup - time.Since(started); young > 0 {
+				turn.release()
+				if err := sleepCtx(ctx, min(young, sendTurnPoll)); err != nil {
+					return err
+				}
+				continue
+			}
 			break ready
 		case safesend.StateBusy:
 			if req.Doorbell {
@@ -330,7 +360,8 @@ ready:
 		case safesend.StatePrompt:
 			return Refuse(safesend.ReasonPrompt, "%s is showing a prompt that needs a person", instance)
 		case safesend.StateDraft:
-			if req.Doorbell && safesend.PendingPaste(agent, pane.Content) {
+			stuck, ours := turn.stuckIn(agent, pane.Content, started)
+			if req.Doorbell && !ours && safesend.PendingPaste(agent, pane.Content) {
 				res.Coalesced = true
 				return nil
 			}
@@ -346,51 +377,126 @@ ready:
 				}
 				continue
 			}
+			if ours {
+				held, _ := pressUntilSent(ctx, c, instance, time.Time{}, func(pane string) safesend.Unsent {
+					box, unsent := safesend.UnsentDigest(agent, pane)
+					switch {
+					case !unsent:
+						return safesend.UnsentIn(agent, pane, message) // none, or a box that can't be made out
+					case box == stuck.Box:
+						return safesend.UnsentExact
+					}
+					return safesend.UnsentUnclear
+				})
+				same := stuck.Entry.SHA256 == entry.SHA256
+				switch {
+				case held == safesend.UnsentExact && same:
+					return refuseStuck(entry.SHA256, "the message is still in %s's input box: Enter didn't take", instance)
+				case held == safesend.UnsentExact:
+					return refuseStuck(stuck.Entry.SHA256, "an earlier message is stuck in %s's input box: Enter didn't take", instance)
+				case held == safesend.UnsentUnclear:
+					return Refuse(safesend.ReasonDraft, "%s has unsent text in its input box", instance)
+				}
+				turn.forget()
+				if same {
+					resent = true
+					break ready
+				}
+				late := stuck.Entry
+				late.Time, late.Outcome, late.Detail = time.Now().UTC(), "delivered", "submitted by a later send"
+				if midturn = safesend.Classify(agent, pane.Content) == safesend.StateBusy; midturn {
+					late.Outcome = "midturn"
+				}
+				if err := safesend.Append(turn.audit, late); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: writing audit log: %v\n", err)
+				}
+				// Let its turn show before looking at the pane again.
+				draftSince = time.Time{}
+				if err := sleepCtx(ctx, sendSettle); err != nil {
+					return err
+				}
+				continue
+			}
 			return Refuse(safesend.ReasonDraft, "%s has unsent text in its input box", instance)
 		default:
 			return Refuse(safesend.ReasonUnsupported, "no readiness check for agent %q", agent)
 		}
 	}
 
-	resp, err := c.SendText(ctx, &pb.SendTextRequest{Instance: instance, Text: message, Submit: true})
-	if err != nil {
-		return err
-	}
-	if !resp.Ok {
-		return Refuse(safesend.ReasonFailed, "%s", resp.Message)
+	if !resent {
+		if agent == "claude-code" {
+			entry.Time = time.Now().UTC()
+			turn.remember(pasted{Entry: entry, Box: safesend.BoxDigest(message)})
+		}
+		resp, err := c.SendText(ctx, &pb.SendTextRequest{Instance: instance, Text: message, Submit: true})
+		if err != nil {
+			return err
+		}
+		if !resp.Ok {
+			return Refuse(safesend.ReasonFailed, "%s", resp.Message)
+		}
 	}
 	submitted := time.Now()
-	at := submitted.UTC()
-	res.SubmittedAt = &at
-	// A session that was busy already would confirm nothing.
-	res.Midturn = midturn
 
-	// Watch for the turn starting. The input is held until the message has
-	// left the box, so the next sender doesn't take it for a draft, and for
-	// a moment more so that it sees the turn this one started.
-	held := true
+	// Watch the message leave the input box, then for the turn starting. The
+	// input is held until the message has gone, so the next sender doesn't
+	// take it for a draft, and for a moment more so that it sees the turn
+	// this one started. Once the message has been seen to go, the same text
+	// in the box is someone recalling it, and is left alone.
+	held, gone := true, resent
 	for held || !midturn && time.Since(submitted) < req.Confirm {
-		if err := sleepCtx(ctx, sendTurnPoll); err != nil {
-			break
+		err := sleepCtx(ctx, sendTurnPoll)
+		var pane *pb.ViewPaneResponse
+		if err == nil {
+			pane, err = c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		}
-		pane, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
-			break
+			if !held || gone {
+				break // sent; only its turn wasn't seen
+			}
+			if ctx.Err() == nil && time.Since(submitted) < sendBlindMax {
+				continue
+			}
+			return Refuse(safesend.ReasonFailed, "pasted into %s, but couldn't see whether it was sent: %v", instance, err)
 		}
-		state := safesend.Classify(agent, pane.Content)
-		if state == safesend.StateBusy && !midturn {
+		if !gone && safesend.UnsentIn(agent, pane.Content, message) != safesend.UnsentNone {
+			if !held {
+				// The paste showed up late. Take the input back.
+				if held, _ = turn.take(); !held {
+					continue
+				}
+			}
+			unsent, last := pressUntilSent(ctx, c, instance, submitted, func(pane string) safesend.Unsent {
+				return safesend.UnsentIn(agent, pane, message)
+			})
+			if unsent != safesend.UnsentNone {
+				stuck := pasted{Entry: entry, Box: safesend.BoxDigest(message)}
+				if box, ok := safesend.UnsentDigest(agent, last); ok && unsent == safesend.UnsentExact {
+					stuck.Box = box
+				}
+				turn.remember(stuck)
+				return refuseStuck(entry.SHA256, "the message is still in %s's input box: Enter didn't take", instance)
+			}
+			gone, submitted = true, time.Now()
+			continue
+		}
+		if safesend.Classify(agent, pane.Content) == safesend.StateBusy && !midturn {
 			res.Confirmed = true
+			if held {
+				turn.forget()
+			}
 			break
 		}
-		if midturn {
-			state = safesend.ClassifyMidturn(agent, pane.Content)
-		}
-		since := time.Since(submitted)
-		if held && (since >= sendSettleMax || state != safesend.StateDraft && (midturn || since >= sendSettle)) {
+		if held && (midturn || time.Since(submitted) >= sendSettle) {
+			turn.forget()
 			turn.done()
 			held = false
 		}
 	}
+	at := submitted.UTC()
+	res.SubmittedAt = &at
+	// A session that was busy already would confirm nothing.
+	res.Midturn = midturn
 	return nil
 }
 

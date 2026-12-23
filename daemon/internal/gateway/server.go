@@ -468,7 +468,8 @@ func (s *Server) runOp(w http.ResponseWriter, r *http.Request, a *access, id Ide
 	res, err := s.backend.Run(r.Context(), ops.RunRequest{Address: req.Address, Text: req.Text, Title: req.Title, Labels: req.Labels, Mode: req.Mode, DryRun: req.DryRun, Template: req.Template, Model: req.Model, Effort: req.Effort, Sandbox: req.Sandbox, Speed: req.Speed})
 	if err != nil {
 		e := ops.AsError(err)
-		s.refuse(w, a, gatewayapi.HTTPStatus(e.Reason), e.Reason, e.Detail)
+		a.reason = string(e.Reason)
+		s.reply(w, a, gatewayapi.HTTPStatus(e.Reason), gatewayapi.ErrorResponse{Error: *e})
 		return
 	}
 	s.reply(w, a, http.StatusOK, res)

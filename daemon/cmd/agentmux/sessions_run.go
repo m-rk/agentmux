@@ -85,7 +85,7 @@ func runSessionsRun(args []string) {
 	switch {
 	case rerr != nil:
 		e := ops.AsError(rerr)
-		failRun(*jsonOut, req.Address, e.Reason, e.Detail)
+		failRunError(*jsonOut, req.Address, e)
 	case route.Remote != nil:
 		ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.RunTimeout+time.Minute)
 		defer cancel()
@@ -93,7 +93,7 @@ func runSessionsRun(args []string) {
 		res, rerr = route.Remote.Run(ctx, gatewayapi.RunRequest{Address: req.Address, Text: req.Text, Title: req.Title, Labels: req.Labels, Mode: req.Mode, DryRun: req.DryRun, Template: req.Template, Model: req.Model, Effort: req.Effort, Sandbox: req.Sandbox, Speed: req.Speed})
 		if rerr != nil {
 			e := ops.AsError(rerr)
-			failRun(*jsonOut, req.Address, e.Reason, e.Detail)
+			failRunError(*jsonOut, req.Address, e)
 		}
 	default:
 		ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.RunTimeout+time.Minute)
@@ -102,7 +102,7 @@ func runSessionsRun(args []string) {
 		res, rerr = ops.Env{SocketPath: *socketPath}.Run(ctx, req)
 		if rerr != nil {
 			e := ops.AsError(rerr)
-			failRun(*jsonOut, req.Address, e.Reason, e.Detail)
+			failRunError(*jsonOut, req.Address, e)
 		}
 	}
 
@@ -135,10 +135,18 @@ func (l *labelFlags) Set(v string) error { *l = append(*l, v); return nil }
 
 // failRun reports a refusal in the requested shape and exits 1.
 func failRun(jsonOut bool, addr string, reason safesend.Reason, detail string) {
+	failRunError(jsonOut, addr, &ops.Error{Reason: reason, Detail: detail})
+}
+
+func failRunError(jsonOut bool, addr string, e *ops.Error) {
 	if jsonOut {
-		writeJSON(map[string]any{"ok": false, "address": addr, "reason": reason, "detail": detail})
+		out := map[string]any{"ok": false, "address": addr, "reason": e.Reason, "detail": e.Detail}
+		if e.StuckSHA256 != "" {
+			out["stuck_sha256"] = e.StuckSHA256
+		}
+		writeJSON(out)
 	} else {
-		fmt.Fprintf(os.Stderr, "not run on %s: %s: %s\n", addr, reason, detail)
+		fmt.Fprintf(os.Stderr, "not run on %s: %s: %s\n", addr, e.Reason, e.Detail)
 	}
 	os.Exit(1)
 }

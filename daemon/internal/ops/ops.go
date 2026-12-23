@@ -31,6 +31,9 @@ import (
 type Error struct {
 	Reason safesend.Reason `json:"reason"`
 	Detail string          `json:"detail"`
+	// StuckSHA256 goes with ReasonStuck: the audit log's sha256 of the
+	// message in the input box, this one or an earlier one.
+	StuckSHA256 string `json:"stuck_sha256,omitempty"`
 }
 
 func (e *Error) Error() string { return string(e.Reason) + ": " + e.Detail }

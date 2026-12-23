@@ -30,6 +30,7 @@ const (
 	ReasonBusy        Reason = "busy"        // mid-turn, or something else is typing into it
 	ReasonPrompt      Reason = "prompt"      // showing a choice/permission prompt; needs a person
 	ReasonDraft       Reason = "draft"       // someone has unsent text in the input box
+	ReasonStuck       Reason = "stuck"       // a message agentmux pasted won't leave the input box
 	ReasonUnsupported Reason = "unsupported" // agent has no safe send path
 	ReasonFailed      Reason = "failed"      // delivery itself failed
 	// Gateway only.
@@ -40,9 +41,10 @@ const (
 // Retryable reports whether the same send may succeed later without anyone
 // intervening. A prompt needs a person first. A draft often clears by itself,
 // as whoever is typing sends it; a retry is checked afresh, so it still never
-// goes in over unsent text.
+// goes in over unsent text. A retry of a stuck message presses Enter on it again
+// and never pastes a second copy.
 func (r Reason) Retryable() bool {
-	return r == ReasonBusy || r == ReasonDraft || r == ReasonFailed || r == ReasonRateLimited
+	return r == ReasonBusy || r == ReasonDraft || r == ReasonStuck || r == ReasonFailed || r == ReasonRateLimited
 }
 
 // State is what a session's pane says about taking input.
@@ -170,10 +172,12 @@ func classifyInput(agent string, styled, lines []string) State {
 }
 
 // claudeBox is what Claude Code's input box holds: the text on its ❯ line
-// and on any wrapped or extra lines under it, and the index of the ❯ line.
+// and on any wrapped or extra lines under it, the index of the ❯ line,
+// and whether the box's rules were found around it.
 type claudeBox struct {
-	text string
-	line int
+	text  string
+	line  int
+	whole bool
 }
 
 // claudeInputBox finds the input box in the bottom promptLines lines and
@@ -205,7 +209,7 @@ func claudeInputBox(lines []string) (box claudeBox, ok bool) {
 			if isRule(lines[j]) {
 				parts := []string{claudeInput.FindStringSubmatch(lines[i])[1]}
 				parts = append(parts, lines[i+1:j]...)
-				return claudeBox{text: strings.Join(parts, "\n"), line: i}, true
+				return claudeBox{text: strings.Join(parts, "\n"), line: i, whole: true}, true
 			}
 		}
 	}
@@ -390,7 +394,7 @@ type AuditEntry struct {
 	Correlation string    `json:"correlation,omitempty"`
 	Bytes       int       `json:"bytes"`
 	SHA256      string    `json:"sha256"`
-	// Outcome is "delivered" (pasted into a TUI), "midturn" (pasted into a
+	// Outcome is "delivered" (pasted into a TUI and gone from its input box), "midturn" (pasted into a
 	// Claude Code session while its turn ran), "resumed" (a send or run
 	// continued an amp or codex thread), "started" (a run began a new one),
 	// "queued" (a codex send queued for a busy thread), or the refusal
