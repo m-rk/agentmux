@@ -62,6 +62,25 @@ func ApplyCPUWeights(envDir, unitDir string) (changed []string, err error) {
 			}
 		}
 	}
+	// A retired instance's units are gone but its drop-ins stay behind:
+	// remove agentmux's own drop-in from any agentmux unit that no longer
+	// exists, and its folder once that leaves it empty.
+	dirs, _ := filepath.Glob(filepath.Join(unitDir, "agentmux-*.service.d"))
+	for _, d := range dirs {
+		unit := strings.TrimSuffix(filepath.Base(d), ".d")
+		if _, err := os.Lstat(filepath.Join(unitDir, unit)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		path := filepath.Join(d, cpuDropIn)
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		changed = append(changed, path)
+		_ = os.Remove(d) // only succeeds when empty
+	}
 	return changed, errors.Join(errs...)
 }
 

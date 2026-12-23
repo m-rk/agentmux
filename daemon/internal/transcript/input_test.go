@@ -138,7 +138,7 @@ func TestReadCleansOnlyPageInputs(t *testing.T) {
 	}
 	src := Source{Instance: "i", Agent: "claude-code", Workdir: testWorkdir, Home: home}
 
-	for _, cursor := range []string{"", "1500"} {
+	for _, cursor := range []string{""} {
 		before := cleanInputCalls.Load()
 		p, err := claudeReader{}.Read(context.Background(), src, "sess-long", cursor, 5)
 		if err != nil {

@@ -27,6 +27,8 @@ import (
 // stop-then-start from *inside* the target session over two separate shell
 // commands does (see docs/design/daemon-tui.md's migration notes).
 func (s *Server) RenameInstance(ctx context.Context, req *pb.RenameInstanceRequest) (*pb.RenameInstanceResponse, error) {
+	// The pane list is cached briefly; what this changes must show at once.
+	defer discovery.Invalidate()
 	instances, err := discovery.List()
 	if err != nil {
 		return nil, err

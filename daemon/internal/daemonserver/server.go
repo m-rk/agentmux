@@ -136,6 +136,8 @@ func (s *Server) StreamEvents(_ *pb.StreamEventsRequest, stream pb.AgentmuxDaemo
 }
 
 func (s *Server) Control(ctx context.Context, req *pb.ControlRequest) (*pb.ControlResponse, error) {
+	// The pane list is cached briefly; what this changes must show at once.
+	defer discovery.Invalidate()
 	instances, err := discovery.List()
 	if err != nil {
 		return nil, err
@@ -168,6 +170,8 @@ func (s *Server) Control(ctx context.Context, req *pb.ControlRequest) (*pb.Contr
 }
 
 func (s *Server) CreateInstance(ctx context.Context, req *pb.CreateInstanceRequest) (*pb.CreateInstanceResponse, error) {
+	// The pane list is cached briefly; what this changes must show at once.
+	defer discovery.Invalidate()
 	message, err := provision.Create(provision.Options{
 		InstanceName:     req.InstanceName,
 		Agent:            req.Agent,

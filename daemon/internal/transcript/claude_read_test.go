@@ -151,12 +151,9 @@ func TestClaudeTailPagesMatchWholeFile(t *testing.T) {
 		cursor, end = p.Older, start
 	}
 
-	// A legacy index cursor still pages the old way.
-	p, err := claudeReader{}.Read(context.Background(), src, "sess-long", fmt.Sprint(len(whole.all)-10), 5)
-	if err != nil || len(p.Messages) != 5 || p.Messages[4].ID != whole.all[len(whole.all)-11].ID {
-		t.Fatalf("legacy cursor: %+v %v", p.Messages, err)
-	}
-	for _, bad := range []string{"@x.1", "@1", "@-1.0", "@01.0", fmt.Sprintf("@%d.0", info.Size()+1)} {
+	// A legacy index cursor is refused rather than served with a
+	// whole-file parse.
+	for _, bad := range []string{fmt.Sprint(len(whole.all) - 10), "@x.1", "@1", "@-1.0", "@01.0", fmt.Sprintf("@%d.0", info.Size()+1)} {
 		if _, err := (claudeReader{}).Read(context.Background(), src, "sess-long", bad, 5); !errors.Is(err, ErrBadCursor) {
 			t.Errorf("cursor %q: %v", bad, err)
 		}

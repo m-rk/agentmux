@@ -17,14 +17,21 @@ func DetectProject(workdir, override string, command CommandFactory) (string, er
 		}
 		return override, nil
 	}
-	if command == nil {
-		command = exec.Command
+	remote, state := originFromConfig(workdir)
+	if state == originNone {
+		return "", fmt.Errorf("detecting project from git origin in %s: no origin remote; configure an explicit project key", workdir)
 	}
-	out, err := command("git", "-C", workdir, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return "", fmt.Errorf("detecting project from git origin in %s: %w; configure an explicit project key", workdir, err)
+	if state == originAskGit {
+		if command == nil {
+			command = exec.Command
+		}
+		out, err := command("git", "-C", workdir, "remote", "get-url", "origin").Output()
+		if err != nil {
+			return "", fmt.Errorf("detecting project from git origin in %s: %w; configure an explicit project key", workdir, err)
+		}
+		remote = string(out)
 	}
-	project, err := NormalizeGitRemote(string(out))
+	project, err := NormalizeGitRemote(remote)
 	if err != nil {
 		return "", fmt.Errorf("detecting project from git origin in %s: %w", workdir, err)
 	}

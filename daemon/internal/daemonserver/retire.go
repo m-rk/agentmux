@@ -24,6 +24,8 @@ import (
 // record — and calls this RPC for exactly this step, the way `sessions
 // create` already delegates instance creation to CreateInstance.
 func (s *Server) RetireInstance(ctx context.Context, req *pb.RetireInstanceRequest) (*pb.RetireInstanceResponse, error) {
+	// The pane list is cached briefly; what this changes must show at once.
+	defer discovery.Invalidate()
 	if req.Archive {
 		if err := provision.ValidateInstanceName(req.Instance); err != nil {
 			return &pb.RetireInstanceResponse{Ok: false, Message: err.Error()}, nil

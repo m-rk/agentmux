@@ -61,9 +61,21 @@ per agent later without changing the wire protocol.
 
 Note from implementation: tmux's own `#{pane_activity}` is only populated
 when a window has `monitor-activity on`, which agentmux instances don't set
-and shouldn't have to. Instead the daemon hashes `capture-pane` output on
-every poll and tracks when that hash last changed itself
-(`internal/discovery`'s `activityCache`).
+and shouldn't have to. Instead the daemon hashes `capture-pane` output and
+tracks when that hash last changed itself (`internal/discovery`'s
+`activityCache`).
+
+Listing used to start a `list-panes` and a `capture-pane` per instance
+socket on every call, and the daemon lists on every status, pane view, send
+and event poll: on a busy host that was over a hundred tmux processes a
+second. So the pane list is reused for a second and shared by callers at the
+same moment, each pane is captured for activity at most every 5 seconds, and
+a start, stop, rename, retire or create clears the cache. Running or idle can
+therefore rest on a capture a few seconds old. Nothing that acts on a pane
+uses it: `ViewPane`, `SendKeys` and `SendText` run their own tmux command on
+the pane, a safe send classifies a fresh `ViewPane`, and the daily check
+restarts an idle session only if a capture taken just before is unchanged
+since its diagnosis.
 
 tmux servers are also per-user, and — since a shared server means one
 instance's systemd restart can cgroup-kill every other instance's session

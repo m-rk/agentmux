@@ -133,18 +133,29 @@ func syncCPUWeights() {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return
 	}
+	reload := func() error { return exec.Command("systemctl", "daemon-reload").Run() }
+	pending := false
 	for {
-		changed, err := session.ApplyCPUWeights(discovery.EnvDir, "/etc/systemd/system")
-		if err != nil {
-			log.Printf("cpu weights: %v", err)
-		}
-		if len(changed) > 0 {
-			if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
-				log.Printf("cpu weights: systemctl daemon-reload: %v: %s", err, out)
-			} else {
-				log.Printf("cpu weights: applied %d drop-in change(s)", len(changed))
-			}
-		}
+		pending = cpuWeightPass(discovery.EnvDir, "/etc/systemd/system", pending, reload)
 		time.Sleep(cpuWeightInterval)
 	}
+}
+
+// cpuWeightPass is one sync of instances' drop-ins. A daemon-reload that
+// fails is tried again on the next pass even when nothing else changed;
+// it returns whether one is still owed.
+func cpuWeightPass(envDir, unitDir string, pending bool, reload func() error) bool {
+	changed, err := session.ApplyCPUWeights(envDir, unitDir)
+	if err != nil {
+		log.Printf("cpu weights: %v", err)
+	}
+	if len(changed) == 0 && !pending {
+		return false
+	}
+	if err := reload(); err != nil {
+		log.Printf("cpu weights: systemctl daemon-reload failed, trying again next minute: %v", err)
+		return true
+	}
+	log.Printf("cpu weights: applied %d drop-in change(s)", len(changed))
+	return false
 }

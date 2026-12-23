@@ -427,6 +427,17 @@ func Run(ctx context.Context, client Client, analyzer Analyzer, opts Options) (R
 			report.Outcomes = append(report.Outcomes, outcome)
 			continue
 		}
+		// A restart needs the session idle, and discovery's idle status can
+		// rest on a pane capture a few seconds old (it captures panes for
+		// activity at most every few seconds). The fresh snapshot's pane is
+		// a capture taken just now, so a restart also needs it unchanged
+		// since diagnosis: any output since means the session isn't idle.
+		if validationErr := validateRepair(fresh, finding); validationErr == nil && finding.Action == ActionRestart && fresh.Pane != snapshot.Pane {
+			outcome.Result = "skipped: session changed since diagnosis: the pane has new output"
+			outcome.Notable = true
+			report.Outcomes = append(report.Outcomes, outcome)
+			continue
+		}
 		if validationErr := validateRepair(fresh, finding); validationErr != nil {
 			outcome.Result = "skipped: session changed since diagnosis: " + validationErr.Error()
 			outcome.Notable = true

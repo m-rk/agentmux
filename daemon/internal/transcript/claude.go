@@ -196,18 +196,58 @@ func (claudeReader) Threads(ctx context.Context, src Source) ([]Thread, error) {
 	return out, nil
 }
 
+// Titles: a transcript up to claudeTitleWhole is read whole; a bigger one
+// only its first claudeTitleHead bytes (where the first prompt is) and its
+// last claudeTitleTail (where newer title records are). A title record only
+// in the middle of a big file is missed, and the next record found wins.
+const (
+	claudeTitleWhole = 8 << 20
+	claudeTitleHead  = 1 << 20
+	claudeTitleTail  = 4 << 20
+)
+
 func claudeTitle(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	var custom, ai, summary, first string
-	eachLine(f, claudeMaxLine, func(b []byte) bool {
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	return claudeTitleAt(f, info.Size())
+}
+
+// claudeTitleAt is claudeTitle for a transcript of size bytes in r.
+func claudeTitleAt(r io.ReaderAt, size int64) string {
+	var t claudeTitles
+	if size <= claudeTitleWhole {
+		t.scan(io.NewSectionReader(r, 0, size), false)
+	} else {
+		t.scan(io.NewSectionReader(r, 0, claudeTitleHead), false)
+		t.scan(io.NewSectionReader(r, size-claudeTitleTail, claudeTitleTail), true)
+	}
+	for _, s := range []string{t.custom, t.ai, t.summary, t.first} {
+		if s = CleanSummary(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// claudeTitles collects a transcript's title records and first prompt.
+type claudeTitles struct{ custom, ai, summary, first string }
+
+// scan reads one stretch of a transcript; cut means it starts mid-file, so
+// its first line is skipped. A line cut short at the stretch's end fails
+// to parse and is skipped too.
+func (t *claudeTitles) scan(r io.Reader, cut bool) {
+	_ = eachTailLine(r, cut, claudeMaxLine, func(b []byte) bool {
 		// Cheap prefilter before parsing: only title records and (until
 		// found) user lines matter.
 		isTitle := bytes.Contains(b, []byte(`"customTitle"`)) || bytes.Contains(b, []byte(`"aiTitle"`)) || bytes.Contains(b, []byte(`"type":"summary"`))
-		if !isTitle && (first != "" || !bytes.Contains(b, []byte(`"type":"user"`))) {
+		if !isTitle && (t.first != "" || !bytes.Contains(b, []byte(`"type":"user"`))) {
 			return true
 		}
 		var l claudeLine
@@ -216,24 +256,18 @@ func claudeTitle(path string) string {
 		}
 		switch {
 		case l.CustomTitle != "":
-			custom = l.CustomTitle
+			t.custom = l.CustomTitle
 		case l.AITitle != "":
-			ai = l.AITitle
+			t.ai = l.AITitle
 		case l.Type == "summary" && l.Summary != "":
-			summary = l.Summary
-		case l.Type == "user" && first == "" && !l.IsMeta && !l.IsSidechain && !l.IsCompactSummary:
+			t.summary = l.Summary
+		case l.Type == "user" && t.first == "" && !l.IsMeta && !l.IsSidechain && !l.IsCompactSummary:
 			if text, _, _ := claudeUserParts(l.Message.Content); text != "" && !claudeCommandRecord(text) && !claudeHarnessNote(text) {
-				first = text
+				t.first = text
 			}
 		}
 		return true
 	})
-	for _, t := range []string{custom, ai, summary, first} {
-		if t = CleanSummary(t); t != "" {
-			return t
-		}
-	}
-	return ""
 }
 
 // validThreadID rejects ids that could escape the session directory.

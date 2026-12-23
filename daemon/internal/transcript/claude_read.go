@@ -41,12 +41,18 @@ func (k claudeKey) less(o claudeKey) bool {
 
 func (k claudeKey) cursor() string { return fmt.Sprintf("@%d.%d", k.off, k.idx) }
 
-// parseClaudeCursor reads an "@off.idx" cursor. ok is false for a legacy
-// index cursor (a plain number), which Read serves with a whole-file parse.
+// parseClaudeCursor reads an "@off.idx" cursor; ok is false for none. A
+// legacy index cursor (a plain number) is refused: serving it meant parsing
+// the whole transcript, which runs to gigabytes, and every page has
+// returned the offset form for a long time. A caller holding one starts
+// again from the newest page.
 func parseClaudeCursor(c string) (k claudeKey, ok bool, err error) {
+	if c == "" {
+		return claudeKey{}, false, nil
+	}
 	rest, isKey := strings.CutPrefix(c, "@")
 	if !isKey {
-		return claudeKey{}, false, nil
+		return claudeKey{}, false, fmt.Errorf("%w: %q is an old-style cursor; read again without one", ErrBadCursor, c)
 	}
 	o, i, found := strings.Cut(rest, ".")
 	off, err1 := strconv.ParseInt(o, 10, 64)
@@ -271,13 +277,6 @@ func (claudeReader) Read(ctx context.Context, src Source, thread, cursor string,
 		return Page{}, err
 	}
 	size := info.Size()
-	if cursor != "" && !keyed {
-		p, err := claudeParseFrom(ctx, f, 0, size, thread)
-		if err != nil {
-			return Page{}, err
-		}
-		return PageFrom(thread, p.all, cursor, limit)
-	}
 	if !keyed {
 		key = claudeKey{off: size}
 	} else if key.off > size {

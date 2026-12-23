@@ -91,3 +91,30 @@ func TestClaudeModelSmallFileReadWhole(t *testing.T) {
 		t.Errorf("got %q", model)
 	}
 }
+
+func claudeUser(text string) string {
+	return `{"type":"user","message":{"role":"user","content":"` + text + `"}}`
+}
+
+func TestClaudeTitleReadsHeadAndTailOfABigFile(t *testing.T) {
+	f := bigTranscript(t, gigabyte,
+		[]string{claudeUser("first prompt"), `{"type":"ai-title","aiTitle":"Old title"}`},
+		[]string{`{"type":"custom-title","customTitle":"Named later"}`, claudeReply("mdl-alpha", "")})
+	c := &countingReaderAt{r: f}
+	if got := claudeTitleAt(c, gigabyte); got != "Named later" {
+		t.Errorf("title %q", got)
+	}
+	if n := c.n.Load(); n > claudeTitleHead+claudeTitleTail {
+		t.Errorf("read %d bytes, want at most %d", n, claudeTitleHead+claudeTitleTail)
+	}
+	// No title record: the first prompt, from the head.
+	f = bigTranscript(t, gigabyte, []string{claudeUser("first prompt")}, []string{claudeReply("mdl-alpha", "")})
+	if got := claudeTitleAt(f, gigabyte); got != "first prompt" {
+		t.Errorf("first prompt: %q", got)
+	}
+	// A small file is read whole, title records in the middle included.
+	small := strings.NewReader(claudeUser("hi") + "\n" + `{"type":"summary","summary":"Middle"}` + "\n" + claudeReply("mdl-alpha", "") + "\n")
+	if got := claudeTitleAt(small, small.Size()); got != "Middle" {
+		t.Errorf("small file: %q", got)
+	}
+}

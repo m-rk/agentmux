@@ -397,3 +397,29 @@ func TestFormatNotificationWrapsAndStaysWithinLimit(t *testing.T) {
 		t.Errorf("expected wrapped full list:\n%s", out)
 	}
 }
+
+// A restart is refused when the pane, captured just before acting, has new
+// output since diagnosis, even while the daemon still reports it idle (its
+// activity capture can be a few seconds old).
+func TestRunSkipsRestartWhenThePaneMoved(t *testing.T) {
+	client := &fakeClient{
+		instances: []*pb.Instance{{Name: "stuck", Status: pb.Status_STATUS_IDLE}},
+		panes:     map[string]string{"stuck": "fatal: connection closed\n"},
+	}
+	analyzer := &fakeAnalyzer{
+		plan: Plan{Findings: []Finding{{
+			Instance: "stuck", Finding: "terminal failure", Evidence: "fatal: connection closed", Action: ActionRestart,
+		}}},
+		onAnalyze: func() { client.panes["stuck"] = "fatal: connection closed\nretrying...\n" },
+	}
+	report, err := Run(context.Background(), client, analyzer, Options{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(client.controls) != 0 {
+		t.Fatalf("restarted a pane that moved: %v", client.controls)
+	}
+	if len(report.Outcomes) != 1 || !strings.Contains(report.Outcomes[0].Result, "new output") {
+		t.Fatalf("outcomes = %+v", report.Outcomes)
+	}
+}

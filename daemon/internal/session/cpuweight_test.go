@@ -140,3 +140,31 @@ func TestApplyCPUWeightsSkipsUnsafeAndMissing(t *testing.T) {
 		t.Errorf("symlinked unit got %s", got)
 	}
 }
+
+func TestApplyCPUWeightsClearsRetiredInstances(t *testing.T) {
+	h := newCPUHost(t)
+	h.add(t, "gone", CPURoleBuilder)
+	h.apply(t)
+	// Someone else's drop-in on the same unit stays, so its folder does.
+	keep := filepath.Join(h.units, "agentmux-gone-tick.service.d", "10-other.conf")
+	if err := os.WriteFile(keep, []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Retire: registry and units removed, drop-ins left behind.
+	os.Remove(filepath.Join(h.env, "gone.env"))
+	for _, u := range []string{"agentmux-gone.service", "agentmux-gone-tick.service", "agentmux-gone-update.service"} {
+		os.Remove(filepath.Join(h.units, u))
+	}
+	if n := h.apply(t); n != 3 {
+		t.Errorf("changed %d, want 3", n)
+	}
+	if _, err := os.Stat(filepath.Join(h.units, "agentmux-gone.service.d")); !os.IsNotExist(err) {
+		t.Errorf("empty drop-in folder left: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("another drop-in was removed: %v", err)
+	}
+	if n := h.apply(t); n != 0 {
+		t.Errorf("second pass changed %d", n)
+	}
+}

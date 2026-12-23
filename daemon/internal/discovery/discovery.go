@@ -61,7 +61,7 @@ func List() ([]Instance, error) {
 		return nil, err
 	}
 
-	panes, err := tmuxPanes()
+	panes, err := cachedPanes()
 	if err != nil {
 		// tmux not installed, no server running yet, or genuinely
 		// misconfigured (e.g. tmux not resolvable in PATH) — log so a
@@ -130,7 +130,7 @@ func instanceFromEnv(filename string, fields map[string]string, panes map[string
 		inst.LastActivity = pane.lastChanged
 		inst.TmuxSocket = pane.socket
 		inst.StartedAt = pane.startedAt
-		if time.Since(pane.lastChanged) < idleThreshold {
+		if clock().Sub(pane.lastChanged) < idleThreshold {
 			inst.Status = StatusRunning
 		} else {
 			inst.Status = StatusIdle
@@ -183,6 +183,7 @@ var activityCache = struct {
 type activityEntry struct {
 	hash        uint64
 	lastChanged time.Time
+	captured    time.Time // when the pane was last captured for this
 }
 
 func observeActivity(session string, content []byte) time.Time {
@@ -193,13 +194,91 @@ func observeActivity(session string, content []byte) time.Time {
 	activityCache.mu.Lock()
 	defer activityCache.mu.Unlock()
 
-	now := time.Now()
+	now := clock()
 	prev, ok := activityCache.entries[session]
 	if !ok || prev.hash != sum {
-		activityCache.entries[session] = activityEntry{hash: sum, lastChanged: now}
+		activityCache.entries[session] = activityEntry{hash: sum, lastChanged: now, captured: now}
 		return now
 	}
+	prev.captured = now
+	activityCache.entries[session] = prev
 	return prev.lastChanged
+}
+
+// recentActivity is a session's last change when its pane was captured
+// within activityCaptureTTL, so the capture can be skipped.
+func recentActivity(session string) (time.Time, bool) {
+	activityCache.mu.Lock()
+	defer activityCache.mu.Unlock()
+	prev, ok := activityCache.entries[session]
+	if !ok || clock().Sub(prev.captured) >= activityCaptureTTL {
+		return time.Time{}, false
+	}
+	return prev.lastChanged, true
+}
+
+// Every List used to start two tmux processes per instance socket (a
+// list-panes and a capture-pane), and the daemon lists on every status,
+// pane view, send and event poll: on a host with dozens of instances that
+// was over a hundred tmux processes a second. So the pane list is cached
+// for PaneListTTL and shared by callers at the same moment, and a pane is
+// captured for activity tracking at most every activityCaptureTTL. What a
+// send or a prompt check acts on is never taken from here: ViewPane,
+// SendKeys and SendText run their own tmux command on the pane.
+const activityCaptureTTL = 5 * time.Second
+
+// PaneListTTL is how long a pane list is reused; tests lengthen it.
+var PaneListTTL = time.Second
+
+var (
+	// SocketPattern globs every instance's tmux socket; tests point it
+	// elsewhere.
+	SocketPattern = "/tmp/tmux-*/agentmux-*"
+
+	// clock and tmuxOutput are replaced in tests.
+	clock      = time.Now
+	tmuxOutput = func(args ...string) ([]byte, error) {
+		return runas.CurrentUserCommand("tmux", args...).Output()
+	}
+
+	paneCache struct {
+		mu    sync.Mutex
+		at    time.Time
+		panes map[string]tmuxPane
+		err   error
+	}
+)
+
+// cachedPanes is tmuxPanes, reused for PaneListTTL. Callers that arrive
+// while a refresh runs wait for it and share its answer.
+func cachedPanes() (map[string]tmuxPane, error) {
+	paneCache.mu.Lock()
+	defer paneCache.mu.Unlock()
+	if !paneCache.at.IsZero() && clock().Sub(paneCache.at) < PaneListTTL {
+		return copyPanes(paneCache.panes), paneCache.err
+	}
+	panes, err := tmuxPanes()
+	paneCache.at, paneCache.panes, paneCache.err = clock(), panes, err
+	return copyPanes(panes), err
+}
+
+func copyPanes(in map[string]tmuxPane) map[string]tmuxPane {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]tmuxPane, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// Invalidate drops the cached pane list, so the next List asks tmux again:
+// for callers that just started, stopped, renamed or removed an instance.
+func Invalidate() {
+	paneCache.mu.Lock()
+	paneCache.at = time.Time{}
+	paneCache.mu.Unlock()
 }
 
 // tmuxPanes returns the lead pane per session, keyed by session name, across
@@ -215,7 +294,7 @@ func observeActivity(session string, content []byte) time.Time {
 // globs every per-user, per-instance socket directly. tmux lets root
 // connect to any user's socket regardless of file ownership.
 func tmuxPanes() (map[string]tmuxPane, error) {
-	sockets, err := filepath.Glob("/tmp/tmux-*/agentmux-*")
+	sockets, err := filepath.Glob(SocketPattern)
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +308,8 @@ func tmuxPanes() (map[string]tmuxPane, error) {
 		// indistinguishable from "_" appearing for other reasons and quietly
 		// corrupts parsePaneLine's split below. "|" is printable in the C
 		// locale too.
-		out, err := runas.CurrentUserCommand("tmux", "-S", socket, "list-panes", "-a", "-F",
-			"#{pane_pid}|#{session_created}|#{session_name}").Output()
+		out, err := tmuxOutput("-S", socket, "list-panes", "-a", "-F",
+			"#{pane_pid}|#{session_created}|#{session_name}")
 		if err != nil {
 			lastErr = err
 			continue
@@ -245,10 +324,11 @@ func tmuxPanes() (map[string]tmuxPane, error) {
 				continue // already recorded the lead pane for this session
 			}
 
-			content, capErr := runas.CurrentUserCommand("tmux", "-S", socket, "capture-pane", "-p", "-t", session).Output()
-			var lastChanged time.Time
-			if capErr == nil {
-				lastChanged = observeActivity(session, content)
+			lastChanged, fresh := recentActivity(session)
+			if !fresh {
+				if content, capErr := tmuxOutput("-S", socket, "capture-pane", "-p", "-t", session); capErr == nil {
+					lastChanged = observeActivity(session, content)
+				}
 			}
 
 			panes[session] = tmuxPane{pid: pid, lastChanged: lastChanged, socket: socket, startedAt: startedAt}
