@@ -147,7 +147,7 @@ func TestRunClaudeCodeStampsTaskEnv(t *testing.T) {
 }
 
 // TestRunClaudeCodeLeavesNonTaskEnvAlone pins that a non-task instance
-// gets no -e pair at all.
+// gets no task env, only the updater-off pair every instance gets.
 func TestRunClaudeCodeLeavesNonTaskEnvAlone(t *testing.T) {
 	dir := withEnvDir(t)
 	workdir := t.TempDir()
@@ -174,12 +174,20 @@ func TestRunClaudeCodeLeavesNonTaskEnvAlone(t *testing.T) {
 	if err := RunClaudeCode("site-claude"); err != nil {
 		t.Fatalf("RunClaudeCode: %v", err)
 	}
+	updaterOff := false
 	for _, args := range calls {
-		for _, a := range args {
-			if a == "-e" || strings.HasPrefix(a, liveguard.TaskEnv+"=") {
+		for i, a := range args {
+			if strings.HasPrefix(a, liveguard.TaskEnv+"=") || strings.HasPrefix(a, liveguard.InstanceEnv+"=") {
 				t.Fatalf("non-task launch carries task env: %v", args)
 			}
+			if a == "-e" && i+1 < len(args) && args[i+1] == claudeUpdaterOffEnv {
+				updaterOff = true
+			}
 		}
+	}
+	// Its only -e pair is the one turning off claude's own updater.
+	if !updaterOff {
+		t.Errorf("launch has no %s pair: %v", claudeUpdaterOffEnv, calls)
 	}
 }
 

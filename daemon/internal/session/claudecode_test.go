@@ -279,12 +279,25 @@ func TestLaunchEnvArgsCarriesStoredEnv(t *testing.T) {
 		"AGENTMUX_ENV_CLAUDE_CODE_ENABLE_TELEMETRY": "1",
 	}
 	got := launchEnvArgs(fields)
-	want := []string{"-e", "CLAUDE_CODE_ENABLE_TELEMETRY=1", "-e", "OTEL_SERVICE_NAME=svc"}
+	want := []string{"-e", "CLAUDE_CODE_ENABLE_TELEMETRY=1", "-e", "OTEL_SERVICE_NAME=svc", "-e", "DISABLE_AUTOUPDATER=1"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("launchEnvArgs = %q, want %q", got, want)
 	}
-	if len(launchEnvArgs(map[string]string{"AGENTMUX_WORKDIR": "/w"})) != 0 {
-		t.Error("no stored env should add no args")
+}
+
+// Every instance starts with claude's own updater off, stored env or not,
+// so only the nightly update reinstalls the shared package.
+func TestLaunchEnvArgsTurnsOffClaudeUpdater(t *testing.T) {
+	got := launchEnvArgs(map[string]string{"AGENTMUX_WORKDIR": "/w"})
+	want := []string{"-e", "DISABLE_AUTOUPDATER=1"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("launchEnvArgs with no stored env = %q, want %q", got, want)
+	}
+	// A stored value of the same name can't win: the off pair is last, and
+	// tmux applies -e pairs in order.
+	got = launchEnvArgs(map[string]string{"AGENTMUX_ENV_DISABLE_AUTOUPDATER": "0"})
+	if len(got) < 2 || got[len(got)-1] != "DISABLE_AUTOUPDATER=1" {
+		t.Errorf("launchEnvArgs = %q, want the updater-off pair last", got)
 	}
 }
 

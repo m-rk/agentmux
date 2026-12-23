@@ -221,6 +221,20 @@ back to "fresh session" in that case). A lookup failure or empty result is
 treated as "fresh session," not an error — resume is an enhancement, not
 core to creating an instance.
 
+### Only the nightly update updates Claude Code
+
+All of a run user's claude-code instances share one Claude Code install.
+Left alone, each running `claude` also updates that install on its own
+schedule, and while one reinstalls it the binary is briefly missing:
+`claude` fails for every other session and shell for up to a minute, and
+two sessions updating at once race each other. So every instance's pane
+starts with `DISABLE_AUTOUPDATER=1`, set after any stored launch variables
+so one of the same name can't undo it. Claude Code's docs say this stops
+only the background check; `claude update` still works. The nightly update
+is then the only thing that updates, one instance at a time under the npm
+lock. Nothing is stored for this, so an instance made earlier picks it up at
+its next nightly restart, and no running session needs restarting early.
+
 ### Compact-before-resume on every nightly update
 
 Claude Code has no documented flag/setting to suppress its own "this

@@ -159,16 +159,31 @@ func taskSessionEnvArgs(name string) []string {
 	return []string{"-e", liveguard.InstanceEnv + "=" + name, "-e", liveguard.TaskEnv + "=1"}
 }
 
+// claudeUpdaterOffEnv turns off Claude Code's own background updater in an
+// instance's pane. Every instance of a run user shares one install, and
+// each running claude otherwise reinstalls it on its own schedule: the
+// package is briefly missing mid-reinstall, so `claude` vanishes for every
+// other session and shell, and two sessions updating at once race each
+// other. The nightly update (updateClaudeCode) is the one path that updates,
+// one instance at a time under the npm lock. Claude Code's docs say this
+// variable stops only the background check: `claude update` still works,
+// and the nightly run doesn't inherit the pane's environment anyway.
+const claudeUpdaterOffEnv = "DISABLE_AUTOUPDATER=1"
+
 // launchEnvArgs is one tmux new-session -e pair per variable stored with the
 // instance (see provision.EnvKeyPrefix), so the agent has its telemetry
-// settings from its first moment and again after every restart. Values go
-// only through -e, never claude's argv.
+// settings from its first moment and again after every restart, then the
+// pair turning off claude's own updater (claudeUpdaterOffEnv). That pair
+// comes last so a stored variable of the same name can't turn the updater
+// back on. Values go only through -e, never claude's argv. An instance made
+// before the updater pair existed gets it at its next restart, which the
+// nightly update already does, since nothing here is stored.
 func launchEnvArgs(fields map[string]string) []string {
 	var args []string
 	for _, kv := range provision.EnvFromRegistry(fields) {
 		args = append(args, "-e", kv)
 	}
-	return args
+	return append(args, "-e", claudeUpdaterOffEnv)
 }
 
 // claudeLaunchArgs builds the arguments after `claude`. settingsPath is
