@@ -483,7 +483,11 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 		// error inside Amp CLI"). Invalid, not failed — retrying the same
 		// mode cannot succeed.
 		if mode != "" && strings.Contains(err.Error(), "Unexpected error inside Amp CLI") {
-			return RunResult{}, Refuse(safesend.ReasonInvalid, "amp rejected mode %q: %v", mode, err)
+			what := "mode"
+			if ampModel != "" {
+				what = "model"
+			}
+			return RunResult{}, Refuse(safesend.ReasonInvalid, "amp rejected %s %q: %v", what, mode, err)
 		}
 		// Amp refuses a continue while another Amp process holds the
 		// thread open. That is a busy thread, not a resumed one.

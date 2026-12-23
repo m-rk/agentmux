@@ -59,7 +59,24 @@ func runModelsDiscover(args []string) {
 // discoverAndSave runs discovery and keeps its report for `models accept`.
 func discoverAndSave(ctx context.Context, cfg catalogue.Config, path string) (discover.Report, error) {
 	prev, _ := discover.LoadReport(path)
-	rep := discover.Run(ctx, discoverEnv(), cfg, prev)
+	env := discoverEnv()
+	rep := discover.Run(ctx, env, cfg, prev)
+	// Provider-first: every model of every signed-in provider (AMUX-171).
+	home := runas.CurrentUserHome()
+	testsPath := catalogue.ModelTestsPath(home)
+	st := discover.LoadTestState(testsPath)
+	health, _ := catalogue.LoadHealth(catalogue.HealthPath(home))
+	amp := &discover.AmpChecker{Output: func(ctx context.Context, args ...string) ([]byte, error) {
+		return runnerOutput(ctx, catalogue.RunnerAmp, args...)
+	}}
+	rep.ModelProposals = discover.RunModels(ctx, discover.ModelEnv{
+		Env: env, AmpCheck: amp.Check, Health: health.Providers,
+		Pause: func(ctx context.Context) { sleepCtx(ctx, 2*time.Second) },
+	}, cfg, &st, &rep)
+	amp.Close(context.Background())
+	if err := discover.SaveTestState(testsPath, st); err != nil {
+		rep.Errors = append(rep.Errors, "saving model tests: "+err.Error())
+	}
 	if err := discover.SaveReport(path, rep); err != nil {
 		return rep, fmt.Errorf("saving proposals: %w", err)
 	}
@@ -81,6 +98,8 @@ func discoverDaily(ctx context.Context, cfg catalogue.Config, log io.Writer) {
 	}
 	if n := len(rep.Proposals); n > 0 {
 		fmt.Fprintf(log, "models probe: model discovery proposes %d catalogue change(s); see `agentmux models discover` or accept with `agentmux models accept`\n", n)
+	} else if n := len(rep.ModelProposals); n > 0 {
+		fmt.Fprintf(log, "models probe: model discovery proposes %d provider batch(es); accept with `agentmux models accept models:<provider>`\n", n)
 	}
 }
 
@@ -127,7 +146,7 @@ func runnerOutput(ctx context.Context, runner string, args ...string) ([]byte, e
 }
 
 func printDiscoverReport(w io.Writer, rep discover.Report) {
-	if len(rep.Proposals) == 0 {
+	if len(rep.Proposals) == 0 && len(rep.ModelProposals) == 0 {
 		fmt.Fprintln(w, "No catalogue changes proposed.")
 	} else {
 		fmt.Fprintln(w, "Proposed catalogue changes (accept with `agentmux models accept ID...` or `all`):")
@@ -145,6 +164,29 @@ func printDiscoverReport(w io.Writer, rep discover.Report) {
 				line += "  guessed: " + strings.Join(p.Guessed, ", ")
 			}
 			fmt.Fprintln(w, line)
+		}
+	}
+	for _, mp := range rep.ModelProposals {
+		switch mp.Kind {
+		case discover.KindModels:
+			line := fmt.Sprintf("  models  %s  (%s)", mp.ID, mp.Reason)
+			if mp.ProviderEntry != nil {
+				b := mp.ProviderEntry.Billing
+				if b == "" {
+					b = "unknown"
+				}
+				line += fmt.Sprintf("  new provider, billing %s: %s", b, mp.Guessed)
+			}
+			fmt.Fprintln(w, line)
+			for _, m := range mp.Models {
+				var rs []string
+				for _, r := range m.Runners {
+					rs = append(rs, r.Runner)
+				}
+				fmt.Fprintf(w, "          %s  %s  via %s\n", m.ID(), m.Label, strings.Join(rs, ", "))
+			}
+		default:
+			fmt.Fprintf(w, "  %-7s %s  (%s)\n", "retire", mp.ID, mp.Reason)
 		}
 	}
 	for _, s := range rep.Seen {

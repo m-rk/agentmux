@@ -98,6 +98,7 @@ billed by whichever connected provider serves it.
          "offering_id": "oc-example"},
         {"runner": "amp", "icon": "amp", "default": false,
          "launch": {"runner": "amp", "model": "example-lab/example-2"},
+         "efforts": ["high", "max"],
          "hosts": [{"host": "local", "available": false, "reason": "amp is not installed"}]}
       ]
     }
@@ -118,6 +119,10 @@ billed by whichever connected provider serves it.
   prompts. Such models stay off until turned on in config.
 - `test`: the last tiny run, `ok`, `failed` (with `test_reason`) or
   `untested`.
+- `runners[].efforts`: the efforts to offer on that runner. It is the
+  runner's own list when it has one (Amp takes only the efforts it lists
+  for each model, and refuses others when the thread is made), else the
+  model's `efforts`.
 - `runners[].hosts` has the same shape as an offering's `hosts`, with the
   reason the model can't start there.
 - `offering_id`: the hand-written offering this route is. Every offering
@@ -133,6 +138,7 @@ providers:
     billing: subscription          # or per-use; omitted is unknown
     trains_on_prompts: ["*-free"]  # model-name globs; "*" is all
     hosted_in: somewhere
+    amp_connection: model_provider_subco  # the Amp connection type it serves through
 models:
   - provider: subco
     model: example-2
@@ -141,7 +147,56 @@ models:
     enabled: true                  # omit for the default rules
     runners:
       - {runner: opencode, model: subco/example-2}
-      - {runner: amp, model: example-lab/example-2, default: true}
+      - {runner: amp, model: example-lab/example-2, default: true, efforts: [high, max]}
+```
+
+### Discovering models
+
+`agentmux models discover` (and the daily discovery run) lists every model
+of every signed-in provider, whichever runner reaches it, and proposes
+them as one batch per provider:
+
+- Claude Code, codex and opencode list their own models. opencode's list
+  (`opencode models --verbose`) covers every provider its user has signed
+  in to, with names, families, release dates and efforts. A model with a
+  price per use marks its provider per use.
+- Amp lists the models it can run. For each, discovery asks Amp which
+  connected provider serves it, with one tiny check run (`amp config
+  model-providers check-access`) on an empty private thread that is
+  archived afterwards. Only the connection type is read from the answer.
+  That type names the provider (a provider's `amp_connection`, else the
+  types discovery knows). A model no connection serves is billed in Amp
+  credits, under the provider `amp-credits`, per use. Each model is
+  checked once; the answer is kept.
+- The same model from several runners is one model with each runner as a
+  route.
+
+Accept a whole provider with `agentmux models accept models:<provider>`,
+or single models by id (`provider/model`). A batch for a provider the
+config doesn't have adds its entry too, with billing filled in from what
+discovery could tell (`per-use` when its models list a price, empty for
+unknown), so its models come in off. A configured model that a provider
+no longer lists is proposed as `retire`, which marks it `unavailable`.
+
+Only subscription providers are test-run, since a test on anything else
+would be billed. A provider's first pass tests all its models, one at a
+time. After that only new and failed ones are tested, 5 a day per
+provider. A provider that answers out of fuel, or that the hourly probe
+last found out of fuel, is left alone for the rest of the day. opencode
+tests run with the user's normal opencode data, so the sign-in is never
+copied or moved. Each test runs in an empty folder, and the one session
+it made is deleted afterwards. A model whose test failed is not proposed.
+An untested subscription model waits for its test.
+
+Results are kept in `~/.local/state/agentmux/model-tests.json`:
+
+```json
+{
+  "models": {"subco/example-2": {"ok": true, "at": "2026-06-01T00:00:00Z"}},
+  "amp_routes": {"example-lab/example-2": {"connection": "model_provider_subco", "at": "..."}},
+  "first_pass": {"subco": "2026-06-01T00:00:00Z"},
+  "out_of_fuel": {"subco": "2026-06-02"}
+}
 ```
 
 ### Launching a speed

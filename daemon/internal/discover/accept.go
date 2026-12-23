@@ -20,7 +20,7 @@ import (
 // Nothing is ever deleted. The result is validated before it is
 // returned.
 func Accept(src []byte, rep Report, ids []string) ([]byte, []Proposal, error) {
-	chosen, err := choose(rep, ids)
+	chosen, models, err := chooseAll(rep, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -35,7 +35,9 @@ func Accept(src []byte, rep Report, ids []string) ([]byte, []Proposal, error) {
 		return nil, nil, fmt.Errorf("catalogue: not a mapping")
 	}
 	offerings := mapValue(doc.Content[0], "offerings")
-	if offerings == nil {
+	if offerings == nil && len(chosen) == 0 {
+		offerings = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	} else if offerings == nil {
 		offerings = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 		doc.Content[0].Content = append(doc.Content[0].Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "offerings"}, offerings)
@@ -79,6 +81,12 @@ func Accept(src []byte, rep Report, ids []string) ([]byte, []Proposal, error) {
 		default:
 			return nil, nil, fmt.Errorf("proposal %s: unknown kind %q", p.ID, p.Kind)
 		}
+	}
+	if err := applyModels(doc.Content[0], models); err != nil {
+		return nil, nil, err
+	}
+	for _, m := range models {
+		chosen = append(chosen, Proposal{ID: m.ID, Kind: m.Kind})
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -132,6 +140,7 @@ func AcceptFile(path, reportPath string, ids []string) ([]Proposal, error) {
 		}
 	}
 	rep.Proposals = kept
+	rep.ModelProposals = dropAccepted(rep.ModelProposals, applied)
 	if err := SaveReport(reportPath, rep); err != nil {
 		return applied, fmt.Errorf("catalogue updated, but the proposals file was not: %w", err)
 	}
@@ -198,4 +207,176 @@ func deleteMapKey(m *yaml.Node, key string) {
 			return
 		}
 	}
+}
+
+// chooseAll picks offering proposals and model proposals by id. A model
+// batch is "models:<provider>"; a model id (provider/model) picks that
+// one model out of its batch, or a retire.
+func chooseAll(rep Report, ids []string) ([]Proposal, []ModelProposal, error) {
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("name the proposals to accept, or all")
+	}
+	if len(ids) == 1 && ids[0] == "all" {
+		if len(rep.Proposals) == 0 && len(rep.ModelProposals) == 0 {
+			return nil, nil, fmt.Errorf("there are no proposals")
+		}
+		return rep.Proposals, rep.ModelProposals, nil
+	}
+	var offerIDs []string
+	var models []ModelProposal
+	var missing []string
+	for _, id := range ids {
+		if mp, ok := pickModel(rep.ModelProposals, id); ok {
+			models = append(models, mp)
+			continue
+		}
+		if strings.Contains(id, "/") || strings.HasPrefix(id, "models:") {
+			missing = append(missing, id)
+			continue
+		}
+		offerIDs = append(offerIDs, id)
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, nil, fmt.Errorf("no proposal with id %s", strings.Join(missing, ", "))
+	}
+	var offers []Proposal
+	if len(offerIDs) > 0 {
+		var err error
+		if offers, err = choose(rep, offerIDs); err != nil {
+			return nil, nil, err
+		}
+	}
+	return offers, models, nil
+}
+
+// pickModel finds a batch or retire by id, or one model of a batch as a
+// batch of one (with the batch's provider entry).
+func pickModel(mps []ModelProposal, id string) (ModelProposal, bool) {
+	for _, mp := range mps {
+		if mp.ID == id {
+			return mp, true
+		}
+	}
+	for _, mp := range mps {
+		if mp.Kind != KindModels {
+			continue
+		}
+		for _, m := range mp.Models {
+			if m.ID() == id {
+				one := mp
+				one.ID, one.Models = id, []catalogue.ModelConfig{m}
+				return one, true
+			}
+		}
+	}
+	return ModelProposal{}, false
+}
+
+// applyModels adds model batches (their provider entries, new models, and
+// new runners of models already there) and marks retired models
+// unavailable, in the YAML tree.
+func applyModels(root *yaml.Node, mps []ModelProposal) error {
+	if len(mps) == 0 {
+		return nil
+	}
+	seq := func(key string) *yaml.Node {
+		n := mapValue(root, key)
+		if n == nil {
+			n = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, n)
+		}
+		n.Style = 0
+		return n
+	}
+	findModel := func(models *yaml.Node, id string) *yaml.Node {
+		for _, e := range models.Content {
+			p, m := mapValue(e, "provider"), mapValue(e, "model")
+			if p != nil && m != nil && p.Value+"/"+m.Value == id {
+				return e
+			}
+		}
+		return nil
+	}
+	for _, mp := range mps {
+		switch mp.Kind {
+		case KindModels:
+			if mp.ProviderEntry != nil {
+				provs := seq("providers")
+				exists := false
+				for _, e := range provs.Content {
+					if v := mapValue(e, "id"); v != nil && v.Value == mp.ProviderEntry.ID {
+						exists = true
+					}
+				}
+				if !exists {
+					var n yaml.Node
+					if err := n.Encode(mp.ProviderEntry); err != nil {
+						return err
+					}
+					provs.Content = append(provs.Content, &n)
+				}
+			}
+			models := seq("models")
+			for _, m := range mp.Models {
+				if e := findModel(models, m.ID()); e != nil {
+					runners := mapValue(e, "runners")
+					if runners == nil {
+						return fmt.Errorf("model %s has no runners list", m.ID())
+					}
+					for _, r := range m.Runners {
+						var n yaml.Node
+						if err := n.Encode(r); err != nil {
+							return err
+						}
+						runners.Content = append(runners.Content, &n)
+					}
+					continue
+				}
+				var n yaml.Node
+				if err := n.Encode(m); err != nil {
+					return err
+				}
+				models.Content = append(models.Content, &n)
+			}
+		case KindRetireModel:
+			e := findModel(seq("models"), mp.ID)
+			if e == nil {
+				return fmt.Errorf("proposal %s: no such model in the catalogue", mp.ID)
+			}
+			setMapValue(e, "unavailable", mp.Reason)
+		default:
+			return fmt.Errorf("proposal %s: unknown kind %q", mp.ID, mp.Kind)
+		}
+	}
+	return nil
+}
+
+// dropAccepted removes applied model proposals: whole batches, retires,
+// and single models taken out of their batch.
+func dropAccepted(mps []ModelProposal, applied []Proposal) []ModelProposal {
+	done := map[string]bool{}
+	for _, p := range applied {
+		done[p.ID] = true
+	}
+	var out []ModelProposal
+	for _, mp := range mps {
+		if done[mp.ID] {
+			continue
+		}
+		if mp.Kind == KindModels {
+			var left []catalogue.ModelConfig
+			for _, m := range mp.Models {
+				if !done[m.ID()] {
+					left = append(left, m)
+				}
+			}
+			if len(left) == 0 {
+				continue
+			}
+			mp.Models = left
+		}
+		out = append(out, mp)
+	}
+	return out
 }

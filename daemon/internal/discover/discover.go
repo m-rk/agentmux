@@ -75,6 +75,9 @@ type Report struct {
 	// AmpModels are the models Amp lets a mode use. Amp entries are
 	// modes, which an operator writes, so new ones are only reported.
 	AmpModels []string `json:"amp_models,omitempty"`
+	// ModelProposals are the provider-first batches and retires
+	// (AMUX-171).
+	ModelProposals []ModelProposal `json:"model_proposals,omitempty"`
 	// Errors are listings that failed, in plain words.
 	Errors []string `json:"errors,omitempty"`
 }
@@ -151,6 +154,35 @@ func ParseOpencodeModels(b []byte) []string {
 		}
 	}
 	return out
+}
+
+// AmpModelInfo is one model `amp plugins show-agent-options --json` lists.
+type AmpModelInfo struct {
+	ID      string
+	Efforts []string
+}
+
+// ParseAmpModelInfo reads each model's id and the efforts Amp takes for it.
+func ParseAmpModelInfo(b []byte) ([]AmpModelInfo, error) {
+	var r struct {
+		Models []struct {
+			ID           string `json:"id"`
+			Capabilities struct {
+				Efforts []string `json:"efforts"`
+			} `json:"capabilities"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("amp model list unreadable")
+	}
+	var out []AmpModelInfo
+	for _, m := range r.Models {
+		if m.ID != "" {
+			out = append(out, AmpModelInfo{ID: m.ID, Efforts: m.Capabilities.Efforts})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // ParseAmpModels reads `amp plugins show-agent-options --json`.

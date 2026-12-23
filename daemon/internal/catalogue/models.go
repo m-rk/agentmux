@@ -45,6 +45,10 @@ type ProviderConfig struct {
 	TrainsOnPrompts []string `yaml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
 	// HostedIn is where the provider says its models are served.
 	HostedIn string `yaml:"hosted_in,omitempty" json:"hosted_in,omitempty"`
+	// AmpConnection is the Amp connection type (amp config
+	// model-providers) through which this provider serves Amp models,
+	// when it is not one discovery already knows.
+	AmpConnection string `yaml:"amp_connection,omitempty" json:"-"`
 }
 
 // ModelRoute is one runner that can reach a model, as configured.
@@ -58,6 +62,9 @@ type ModelRoute struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Default marks the runner a picker preselects.
 	Default bool `yaml:"default,omitempty" json:"default,omitempty"`
+	// Efforts are the efforts this runner takes for the model, when they
+	// differ from the model's (Amp lists its own per model).
+	Efforts []string `yaml:"efforts,omitempty" json:"efforts,omitempty"`
 }
 
 // ModelConfig is one accepted model in the host config.
@@ -111,6 +118,9 @@ type RunnerRoute struct {
 	Icon    string      `json:"icon"`
 	Default bool        `json:"default"`
 	Launch  ModelLaunch `json:"launch"`
+	// Efforts are the efforts to offer on this runner: its own list when
+	// it has one, else the model's.
+	Efforts []string `json:"efforts,omitempty"`
 	// Hosts is the live check per configured host, as for offerings,
 	// with the reason the model can't start there.
 	Hosts []HostAvailability `json:"hosts"`
@@ -353,8 +363,9 @@ func modelFrom(mc ModelConfig, pc ProviderConfig, reports map[string]HostReport,
 	for i, r := range mc.Runners {
 		m.Runners = append(m.Runners, RunnerRoute{
 			Runner: r.Runner, Icon: IconKey(r.Runner), Default: r.Default || (!hasDefault && i == 0),
-			Launch: ModelLaunch{Runner: r.Runner, Model: r.Model, Mode: r.Mode},
-			Hosts:  availability(mc.Hosts, r.Runner, mc.Unavailable, reports, localName),
+			Launch:  ModelLaunch{Runner: r.Runner, Model: r.Model, Mode: r.Mode},
+			Efforts: orStrings(r.Efforts, mc.Efforts),
+			Hosts:   availability(mc.Hosts, r.Runner, mc.Unavailable, reports, localName),
 		})
 	}
 	return m
@@ -497,6 +508,13 @@ func providerInfos(models []Model, provCfg map[string]ProviderConfig) []Provider
 		out = append(out, *byID[id])
 	}
 	return out
+}
+
+func orStrings(a, b []string) []string {
+	if len(a) > 0 {
+		return a
+	}
+	return b
 }
 
 func containsString(xs []string, x string) bool {

@@ -42,6 +42,10 @@ type Target struct {
 	// Instance is an opencode or kilo instance whose provider config the
 	// probe borrows (read only); the provider is defined per instance.
 	Instance string `json:"instance,omitempty"`
+	// SignedIn: an opencode provider the user's own opencode knows
+	// (AMUX-171). The run uses the user's normal opencode data, where
+	// the sign-in stays untouched, and deletes the one session it made.
+	SignedIn bool `json:"signed_in,omitempty"`
 }
 
 // Failure is why a try failed, as a kind and fixed plain words.

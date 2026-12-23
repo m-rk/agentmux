@@ -182,3 +182,23 @@ func TestLineKeyAndVersions(t *testing.T) {
 		t.Error("versions")
 	}
 }
+
+func TestRouteEfforts(t *testing.T) {
+	cfg, err := Parse([]byte(`providers:
+  - {id: subgo, billing: subscription}
+models:
+  - provider: subgo
+    model: mdl-1
+    efforts: [low, high]
+    runners:
+      - {runner: opencode, model: subgo/mdl-1}
+      - {runner: amp, model: lab/mdl-1, efforts: [high, max]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(cfg, nil, "", nil).Models[0]
+	if strings.Join(m.Runners[0].Efforts, ",") != "low,high" || strings.Join(m.Runners[1].Efforts, ",") != "high,max" {
+		t.Errorf("runners: %+v", m.Runners)
+	}
+}

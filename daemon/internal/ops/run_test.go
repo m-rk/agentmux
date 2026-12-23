@@ -816,3 +816,17 @@ func TestRunAmpModelRefusals(t *testing.T) {
 		t.Errorf("a refused run spawned amp: %q", fake.Argv)
 	}
 }
+
+// Amp refusing a -model run (such as an effort the model does not take)
+// is reported as a rejected model, not a mode.
+func TestRunAmpModelRejectedSaysModel(t *testing.T) {
+	newRunEnv(t, "AGENTMUX_AMP_MODE=high")
+	restore, _ := session.AmpSwapSpawnForTest("T-77777777-7777-4777-8777-777777777777",
+		[]byte("Error: Unexpected error inside Amp CLI.\n"), nil)
+	defer restore()
+	_, rerr := Env{}.Run(context.Background(), RunRequest{Address: localAddr(""), Text: "hi", Model: "subco/mdl-2", Effort: "low"})
+	wantReason(t, rerr, safesend.ReasonInvalid)
+	if !strings.Contains(AsError(rerr).Detail, `amp rejected model "subco/mdl-2"`) {
+		t.Fatalf("detail: %v", rerr)
+	}
+}

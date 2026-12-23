@@ -82,6 +82,9 @@ func execOnce(ctx context.Context, setup SetupFunc, t Target) Attempt {
 	cmd := runas.CurrentUserCommandContext(cctx, bin, Args(t)...)
 	cmd.Dir = dir
 	cmd.Env = probeEnv(cmd.Env)
+	if t.Runner == catalogue.RunnerOpencode && t.SignedIn {
+		return signedInOpencode(cctx, cmd, t, dir)
+	}
 	if t.Runner == catalogue.RunnerOpencode || t.Runner == catalogue.RunnerKilo {
 		if t.Instance == "" || setup == nil {
 			return Attempt{Err: &Failure{Kind: catalogue.ErrKindOther, Words: "no instance in the catalogue carries this provider's config"}}
@@ -101,6 +104,32 @@ func execOnce(ctx context.Context, setup SetupFunc, t Target) Attempt {
 	a.Latency = time.Since(start)
 	timedOut := errors.Is(cctx.Err(), context.DeadlineExceeded)
 	a.Err = Judge(a.Err, runErr, timedOut, stderr.String())
+	return a
+}
+
+// signedInOpencode runs one opencode request on a provider the user's
+// own opencode is signed in to. Nothing about the sign-in is copied or
+// moved: opencode reads it from its normal data folder. The run happens
+// in an empty directory, so its session belongs to no instance's
+// project, and that one session is deleted afterwards by the id opencode
+// printed.
+func signedInOpencode(ctx context.Context, cmd *exec.Cmd, t Target, dir string) Attempt {
+	var stdout, stderr capped
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	runErr := cmd.Run()
+	a := Parse(t.Runner, stdout.Bytes())
+	a.Latency = time.Since(start)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	a.Err = Judge(a.Err, runErr, timedOut, stderr.String())
+	if a.Session != "" {
+		dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		del := runas.CurrentUserCommandContext(dctx, "opencode", "session", "delete", a.Session)
+		del.Dir = dir
+		del.Env = probeEnv(del.Env)
+		_ = del.Run()
+	}
 	return a
 }
 
