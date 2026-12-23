@@ -36,7 +36,7 @@ func runSessionsCreate(args []string) {
 	worktree := fs.String("worktree", "", "worktree directory name (default: the instance name)")
 	var allowFiles stringList
 	fs.Var(&allowFiles, "allow-file", "absolute path, on the target host, of one file outside the worktree the agent may read and edit (repeatable)")
-	model := fs.String("model", "", "claude-code only: pin the instance's model (an alias such as opus, or a full id); default: the template's")
+	model := fs.String("model", "", "claude-code: pin the instance's model (an alias or a full id); opencode: provider/model, any the run user's opencode is signed in to; default: the template's")
 	speed := fs.String("speed", "", "claude-code only: pin the instance's speed (standard or fast; fast starts it in fast mode); default: the template's")
 	effort := fs.String("effort", "", "claude-code only: pin the instance's effort (low, medium, high, xhigh, max); default: the template's")
 	var envPairs stringList

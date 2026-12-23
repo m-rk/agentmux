@@ -21,28 +21,29 @@ import (
 
 // Options mirrors CreateInstanceRequest; see daemon/proto/agentmuxd.proto.
 type Options struct {
-	InstanceName    string
-	Agent           string
-	HostName        string
-	Provider        string
-	Model           string
-	Workdir         string
-	ResumeSessionID string
-	RunUser         string
-	CompactOnUpdate string   // claude-code only: "", "on", or "off" — see proto doc
-	BaseURL         string   // zero/opencode/kilo only; see proto doc
-	APIKeyEnv       string   // kilo/opencode only, not zero; see proto doc
-	AmpDirs         string   // amp only; comma-separated absolute extra --dir paths — see proto doc
-	AmpDiscoverDirs bool     // amp only; pass --discover-dirs — see proto doc
-	AmpUpdate       string   // amp only: "", "on", or "off" — see proto doc
-	AmpMode         string   // amp only; per-instance -m override (AGENTMUX_AMP_MODE) — see proto doc
-	ClaudeModel     string   // claude-code only; pinned --model (AGENTMUX_CLAUDE_MODEL) — see proto doc
-	ClaudeEffort    string   // claude-code only; pinned --effort (AGENTMUX_CLAUDE_EFFORT) — see proto doc
-	ClaudeSpeed     string   // claude-code only; pinned speed, fast or standard (AGENTMUX_CLAUDE_SPEED) — see proto doc
-	AllowFiles      []string // files outside the workdir the agent may read and edit — see proto doc
-	AllowWorktree   bool     // opencode task worker's own worktree only
-	Env             []string // claude-code and codex only; KEY=VALUE launch env, OTEL_* / CLAUDE_CODE_ENABLE_TELEMETRY only — see proto doc
-	ExistingWorkdir bool     // Workdir must be an existing directory no other instance uses — see proto doc
+	InstanceName     string
+	Agent            string
+	HostName         string
+	Provider         string
+	Model            string
+	Workdir          string
+	ResumeSessionID  string
+	RunUser          string
+	CompactOnUpdate  string   // claude-code only: "", "on", or "off" — see proto doc
+	BaseURL          string   // zero/opencode/kilo only; see proto doc
+	APIKeyEnv        string   // kilo/opencode only, not zero; see proto doc
+	ProviderSignedIn bool     // opencode only: provider the run user's opencode already knows — see proto doc
+	AmpDirs          string   // amp only; comma-separated absolute extra --dir paths — see proto doc
+	AmpDiscoverDirs  bool     // amp only; pass --discover-dirs — see proto doc
+	AmpUpdate        string   // amp only: "", "on", or "off" — see proto doc
+	AmpMode          string   // amp only; per-instance -m override (AGENTMUX_AMP_MODE) — see proto doc
+	ClaudeModel      string   // claude-code only; pinned --model (AGENTMUX_CLAUDE_MODEL) — see proto doc
+	ClaudeEffort     string   // claude-code only; pinned --effort (AGENTMUX_CLAUDE_EFFORT) — see proto doc
+	ClaudeSpeed      string   // claude-code only; pinned speed, fast or standard (AGENTMUX_CLAUDE_SPEED) — see proto doc
+	AllowFiles       []string // files outside the workdir the agent may read and edit — see proto doc
+	AllowWorktree    bool     // opencode task worker's own worktree only
+	Env              []string // claude-code and codex only; KEY=VALUE launch env, OTEL_* / CLAUDE_CODE_ENABLE_TELEMETRY only — see proto doc
+	ExistingWorkdir  bool     // Workdir must be an existing directory no other instance uses — see proto doc
 }
 
 var identifierRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

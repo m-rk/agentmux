@@ -929,9 +929,15 @@ type CreateInstanceRequest struct {
 	// (settings fastMode: true), "standard" keeps it off even if the account
 	// saved fast mode; empty leaves claude's own default. Stored in the
 	// registry and applied on every launch, restarts included.
-	ClaudeSpeed   string `protobuf:"bytes,22,opt,name=claude_speed,json=claudeSpeed,proto3" json:"claude_speed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ClaudeSpeed string `protobuf:"bytes,22,opt,name=claude_speed,json=claudeSpeed,proto3" json:"claude_speed,omitempty"`
+	// opencode only. The provider is one the run user's opencode already
+	// knows (signed in, or set up in the user's own opencode config), so
+	// no provider_base_url or provider_api_key_env is needed: the
+	// instance's opencode.json names only the model. Create checks that the
+	// run user's `opencode models <provider>` lists the model (AMUX-171).
+	ProviderSignedIn bool `protobuf:"varint,23,opt,name=provider_signed_in,json=providerSignedIn,proto3" json:"provider_signed_in,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateInstanceRequest) Reset() {
@@ -1116,6 +1122,13 @@ func (x *CreateInstanceRequest) GetClaudeSpeed() string {
 		return x.ClaudeSpeed
 	}
 	return ""
+}
+
+func (x *CreateInstanceRequest) GetProviderSignedIn() bool {
+	if x != nil {
+		return x.ProviderSignedIn
+	}
+	return false
 }
 
 type CreateInstanceResponse struct {
@@ -2132,7 +2145,7 @@ const file_agentmuxd_proto_rawDesc = "" +
 	"\x06action\x18\x02 \x01(\x0e2\x1b.agentmuxd.v1.ControlActionR\x06action\";\n" +
 	"\x0fControlResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xfc\x05\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xaa\x06\n" +
 	"\x15CreateInstanceRequest\x12#\n" +
 	"\rinstance_name\x18\x01 \x01(\tR\finstanceName\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x1a\n" +
@@ -2158,7 +2171,8 @@ const file_agentmuxd_proto_rawDesc = "" +
 	"\x0eallow_worktree\x18\x13 \x01(\bR\rallowWorktree\x12)\n" +
 	"\x10existing_workdir\x18\x14 \x01(\bR\x0fexistingWorkdir\x12\x10\n" +
 	"\x03env\x18\x15 \x03(\tR\x03env\x12!\n" +
-	"\fclaude_speed\x18\x16 \x01(\tR\vclaudeSpeed\"B\n" +
+	"\fclaude_speed\x18\x16 \x01(\tR\vclaudeSpeed\x12,\n" +
+	"\x12provider_signed_in\x18\x17 \x01(\bR\x10providerSignedIn\"B\n" +
 	"\x16CreateInstanceResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"\x19\n" +

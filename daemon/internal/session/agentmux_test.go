@@ -369,3 +369,27 @@ func TestKiloSessionListHelperProcess(t *testing.T) {
 	fmt.Fprintf(os.Stdout, `[{"id":"isolated-session","directory":%q,"updated":1}]`, os.Getenv("GO_KILO_SESSION_WORKDIR"))
 	os.Exit(0)
 }
+
+// A provider the run user's opencode already knows has no base URL in
+// the registry: opencode.json names only the model, and a provider block
+// from an earlier config is not kept (AMUX-171).
+func TestWriteOpencodeConfigSignedInProvider(t *testing.T) {
+	workdir := t.TempDir()
+	if err := writeOpencodeConfig("my-gateway", "mdl-1", "https://gateway.example/v1", "", workdir); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOpencodeConfig("subco", "mdl-2", "", "", workdir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(workdir, "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["model"] != "subco/mdl-2" || doc["provider"] != nil || len(doc) != 2 {
+		t.Errorf("opencode.json = %s", b)
+	}
+}

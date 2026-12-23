@@ -309,9 +309,26 @@ keeps them. Without a pin the new instance inherits the template's pin, and
 a template with none launches with no flags, exactly as before.
 
 An unsupported model or effort is refused (`invalid`) before anything is
-created, never replaced by a default; so is a pin on a non-claude template
-(`unsupported`) or a pin that differs from an existing instance's (a pin
+created, never replaced by a default; so is a pin on a template that takes
+none (`unsupported`) or a pin that differs from an existing instance's (a pin
 applies only at creation).
+
+An opencode template takes `-model provider/model` (AMUX-171), so an instance
+can start on any model nobody set up beforehand:
+
+```sh
+agentmux sessions create -template oc@build-box -instance task-43 -branch feature/task-43 \
+  -model subco/example-2
+```
+
+The template's own provider keeps its base URL and key env with the new
+model. Any other provider must be one the run user's opencode already knows
+(signed in, or in the user's own opencode config). That instance is recorded
+with `AGENTMUX_PROVIDER_SIGNED_IN=1` and no base URL, and its `opencode.json`
+names only the model. Create first checks that the run user's
+`opencode models <provider>` lists the model, and refuses it otherwise.
+`-effort` and `-speed` stay claude-code only. The model id to pass is a
+model's `launch.model` for the opencode runner in `models list -json`.
 
 `sessions run` takes the same flags for a claude-code instance:
 

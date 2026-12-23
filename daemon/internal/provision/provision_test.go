@@ -1,6 +1,7 @@
 package provision
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -608,4 +609,43 @@ func TestTranscriptAtCompactBoundaryIgnoresOwnCompactLines(t *testing.T) {
 
 	// A line that merely starts with "/" but is a path is conversation.
 	check("path-like user line", append(append([]string{summary}, night...), path), false)
+}
+
+func TestResolveProviderURLSignedIn(t *testing.T) {
+	if u, err := resolveProviderURL(Options{Agent: "opencode", ProviderSignedIn: true}, "subco"); err != nil || u != "" {
+		t.Errorf("signed in: %q %v", u, err)
+	}
+	for name, o := range map[string]Options{
+		"kilo":     {Agent: "kilo", ProviderSignedIn: true},
+		"base url": {Agent: "opencode", ProviderSignedIn: true, BaseURL: "http://x"},
+		"key env":  {Agent: "opencode", ProviderSignedIn: true, APIKeyEnv: "K"},
+		"no url":   {Agent: "opencode"},
+	} {
+		if _, err := resolveProviderURL(o, "subco"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if u, err := resolveProviderURL(Options{Agent: "opencode"}, "ollama"); err != nil || u == "" {
+		t.Errorf("ollama default: %q %v", u, err)
+	}
+}
+
+func TestCheckOpencodeModel(t *testing.T) {
+	list := func(out string, err error) func(...string) ([]byte, error) {
+		return func(args ...string) ([]byte, error) {
+			if strings.Join(args, " ") != "models subco" {
+				t.Errorf("args %v", args)
+			}
+			return []byte(out), err
+		}
+	}
+	if err := checkOpencodeModel("subco", "mdl-2", list("subco/mdl-1\nsubco/mdl-2\n", nil)); err != nil {
+		t.Errorf("listed: %v", err)
+	}
+	if err := checkOpencodeModel("subco", "mdl-3", list("subco/mdl-1\nsubco/mdl-30\n", nil)); err == nil || !strings.Contains(err.Error(), "does not list subco/mdl-3") {
+		t.Errorf("not listed: %v", err)
+	}
+	if err := checkOpencodeModel("subco", "mdl-2", list("", errors.New("exit 1"))); err == nil || !strings.Contains(err.Error(), "signed in") {
+		t.Errorf("listing failed: %v", err)
+	}
 }

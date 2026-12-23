@@ -208,6 +208,13 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	}
 
 	claudeModel, claudeEffort, claudeSpeed := "", "", ""
+	// The new instance's provider settings: the template's, unless an
+	// opencode -model picks another provider/model.
+	prov := providerFields{
+		Provider: fields["AGENTMUX_PROVIDER"], Model: fields["AGENTMUX_MODEL"],
+		BaseURL: fields["AGENTMUX_PROVIDER_BASE_URL"], APIKeyEnv: fields["AGENTMUX_PROVIDER_API_KEY_ENV"],
+		SignedIn: fields["AGENTMUX_PROVIDER_SIGNED_IN"] == "1",
+	}
 	if agent == "claude-code" {
 		var err error
 		if claudeModel, err = provision.CleanClaudeModel(req.Model); err != nil {
@@ -229,8 +236,16 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 		if claudeSpeed == "" {
 			claudeSpeed = fields[provision.ClaudeSpeedKey]
 		}
+	} else if agent == "opencode" && strings.TrimSpace(req.Model) != "" {
+		if strings.TrimSpace(req.Effort) != "" || strings.TrimSpace(req.Speed) != "" {
+			return CreateResult{}, Refuse(safesend.ReasonUnsupported, "effort and speed pins are supported for claude-code only; template %s runs %s", tmpl.Instance, agent)
+		}
+		var err error
+		if prov, err = opencodeModelPin(prov, req.Model); err != nil {
+			return CreateResult{}, Refuse(safesend.ReasonInvalid, "%v", err)
+		}
 	} else if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.Effort) != "" || strings.TrimSpace(req.Speed) != "" {
-		return CreateResult{}, Refuse(safesend.ReasonUnsupported, "model, effort and speed pins are supported for claude-code only; template %s runs %s", tmpl.Instance, agent)
+		return CreateResult{}, Refuse(safesend.ReasonUnsupported, "model, effort and speed pins are supported for claude-code (and a model for opencode) only; template %s runs %s", tmpl.Instance, agent)
 	}
 
 	if len(req.Env) > 0 {
@@ -283,6 +298,12 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 			if (req.Model != "" && strings.TrimSpace(req.Model) != cur[provision.ClaudeModelKey]) || (req.Effort != "" && strings.TrimSpace(req.Effort) != cur[provision.ClaudeEffortKey]) || (req.Speed != "" && strings.TrimSpace(req.Speed) != cur[provision.ClaudeSpeedKey]) {
 				return CreateResult{}, Refuse(safesend.ReasonInvalid, "instance %q already exists with model %s, effort %s, speed %s: a pin only applies when the instance is created", req.Instance, orDefault(cur[provision.ClaudeModelKey]), orDefault(cur[provision.ClaudeEffortKey]), orDefault(cur[provision.ClaudeSpeedKey]))
 			}
+		}
+	}
+
+	if existing != nil && agent == "opencode" && strings.TrimSpace(req.Model) != "" {
+		if cur, err := session.ReadRegistry(req.Instance); err == nil && cur["AGENTMUX_PROVIDER"]+"/"+cur["AGENTMUX_MODEL"] != prov.Provider+"/"+prov.Model {
+			return CreateResult{}, Refuse(safesend.ReasonInvalid, "instance %q already exists with model %s/%s: a model pin only applies when the instance is created", req.Instance, cur["AGENTMUX_PROVIDER"], cur["AGENTMUX_MODEL"])
 		}
 	}
 
@@ -348,8 +369,8 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 			Address:  req.Instance + "@" + tmpl.Host,
 			Name:     req.Instance,
 			Agent:    agent,
-			Provider: fields["AGENTMUX_PROVIDER"],
-			Model:    fields["AGENTMUX_MODEL"],
+			Provider: prov.Provider,
+			Model:    prov.Model,
 			Status:   "unknown",
 			Workdir:  wtPath,
 		}
@@ -361,12 +382,13 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 		resp, err := d.CreateInstance(ctx, &pb.CreateInstanceRequest{
 			InstanceName:      req.Instance,
 			Agent:             agent,
-			Provider:          fields["AGENTMUX_PROVIDER"],
-			Model:             fields["AGENTMUX_MODEL"],
+			Provider:          prov.Provider,
+			Model:             prov.Model,
 			Workdir:           wtPath,
 			RunUser:           fields["AGENTMUX_RUN_USER"],
-			ProviderBaseUrl:   fields["AGENTMUX_PROVIDER_BASE_URL"],
-			ProviderApiKeyEnv: fields["AGENTMUX_PROVIDER_API_KEY_ENV"],
+			ProviderBaseUrl:   prov.BaseURL,
+			ProviderApiKeyEnv: prov.APIKeyEnv,
+			ProviderSignedIn:  prov.SignedIn,
 			AmpDirs:           fields["AGENTMUX_AMP_DIRS"],
 			AmpDiscoverDirs:   fields["AGENTMUX_AMP_DISCOVER_DIRS"] == "1",
 			AmpUpdate:         fields["AGENTMUX_AMP_UPDATE"],
@@ -410,7 +432,7 @@ func (e Env) Create(ctx context.Context, req CreateRequest) (CreateResult, error
 	}
 	inst := existing
 	if inst == nil { // not discovered yet
-		inst = &pb.Instance{Name: req.Instance, Agent: agent, Provider: fields["AGENTMUX_PROVIDER"], Model: fields["AGENTMUX_MODEL"], Workdir: wtPath, Status: pb.Status_STATUS_DEAD}
+		inst = &pb.Instance{Name: req.Instance, Agent: agent, Provider: prov.Provider, Model: prov.Model, Workdir: wtPath, Status: pb.Status_STATUS_DEAD}
 	}
 	// A codex task instance gets the template's extra writable directories
 	// (the task-note vault, the orchestrator state dir) plus the repo's
@@ -723,4 +745,27 @@ func orDefault(v string) string {
 		return "default"
 	}
 	return v
+}
+
+// providerFields are an opencode/kilo/zero instance's provider settings.
+type providerFields struct {
+	Provider, Model, BaseURL, APIKeyEnv string
+	SignedIn                            bool
+}
+
+// opencodeModelPin applies an opencode -model provider/model to the
+// template's provider settings (AMUX-171). The template's own provider
+// keeps its base URL and key env with the new model; any other provider
+// must be one the run user's opencode already knows, so it is created
+// signed in, with neither (provisioning checks opencode lists it).
+func opencodeModelPin(tmpl providerFields, pin string) (providerFields, error) {
+	p, m, ok := strings.Cut(strings.TrimSpace(pin), "/")
+	if !ok || p == "" || m == "" || strings.ContainsAny(pin, " \t\n") {
+		return tmpl, fmt.Errorf("an opencode -model is provider/model, not %q", pin)
+	}
+	if p == tmpl.Provider {
+		tmpl.Model = m
+		return tmpl, nil
+	}
+	return providerFields{Provider: p, Model: m, SignedIn: true}, nil
 }

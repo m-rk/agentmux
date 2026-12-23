@@ -1,6 +1,9 @@
 package provision
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	defaultAgentmuxInstance = "agentmux"
@@ -49,6 +52,46 @@ func resolveBaseURL(provider, explicit string) (string, error) {
 		return def, nil
 	}
 	return "", fmt.Errorf("provider %q has no built-in default base URL; pass -provider-base-url (only \"ollama\" is built in)", provider)
+}
+
+func boolFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return ""
+}
+
+// resolveProviderURL is resolveBaseURL for opts: a provider the run
+// user's opencode already knows needs no base URL or key env, and is
+// only for opencode.
+func resolveProviderURL(opts Options, provider string) (string, error) {
+	if !opts.ProviderSignedIn {
+		return resolveBaseURL(provider, opts.BaseURL)
+	}
+	if opts.Agent != "opencode" {
+		return "", fmt.Errorf("provider_signed_in is for opencode only, not %s", opts.Agent)
+	}
+	if opts.BaseURL != "" || opts.APIKeyEnv != "" {
+		return "", fmt.Errorf("a signed-in provider takes no provider_base_url or provider_api_key_env")
+	}
+	return "", nil
+}
+
+// checkOpencodeModel refuses a signed-in provider's model that the run
+// user's opencode does not list, so a typo fails here and not silently
+// inside the session. list runs `opencode models provider` as that user.
+func checkOpencodeModel(provider, model string, list func(args ...string) ([]byte, error)) error {
+	out, err := list("models", provider)
+	if err != nil {
+		return fmt.Errorf("opencode could not list %s's models for the run user (is it signed in?): %w", provider, err)
+	}
+	want := provider + "/" + model
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("the run user's opencode does not list %s; check the provider is signed in and the model name", want)
 }
 
 // kiloCustomProviderNote is appended to a successful create/update

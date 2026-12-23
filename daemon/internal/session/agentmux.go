@@ -589,6 +589,16 @@ func writeZeroConfig(provider, model, baseURL, workdir string) error {
 
 func writeOpencodeConfig(provider, model, baseURL, apiKeyEnv, workdir string) error {
 	path := filepath.Join(workdir, "opencode.json")
+	if baseURL == "" {
+		// A provider the run user's opencode already knows (signed in,
+		// or in the user's own config; AGENTMUX_PROVIDER_SIGNED_IN):
+		// provisioning refuses an empty base URL for any other, so only
+		// the model is named and opencode supplies the rest (AMUX-171).
+		return writeJSONAtomic(path, map[string]any{
+			"$schema": "https://opencode.ai/config.json",
+			"model":   provider + "/" + model,
+		})
+	}
 	options := map[string]any{
 		"baseURL": baseURL,
 	}

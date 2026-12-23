@@ -160,13 +160,18 @@ func createAgentmux(opts Options) (string, error) {
 		}
 	}
 
-	baseURL, err := resolveBaseURL(provider, opts.BaseURL)
+	baseURL, err := resolveProviderURL(opts, provider)
 	if err != nil {
 		return "", err
 	}
 
 	if err := checkAgentInstalled(opts.Agent, runUser); err != nil {
 		return "", err
+	}
+	if opts.ProviderSignedIn {
+		if err := checkOpencodeModel(provider, model, func(args ...string) ([]byte, error) { return runas.Command(runUser, "opencode", args...).Output() }); err != nil {
+			return "", err
+		}
 	}
 	if provider == "ollama" {
 		if err := checkOllama(); err != nil {
@@ -211,6 +216,7 @@ func createAgentmux(opts Options) (string, error) {
 		{"AGENTMUX_MODEL", model},
 		{"AGENTMUX_PROVIDER_BASE_URL", baseURL},
 		{"AGENTMUX_PROVIDER_API_KEY_ENV", opts.APIKeyEnv},
+		{"AGENTMUX_PROVIDER_SIGNED_IN", boolFlag(opts.ProviderSignedIn)},
 		{"AGENTMUX_PROVIDER_WAIT_SECONDS", defaultProviderWaitSecs},
 		{"AGENTMUX_SESSION_NAME", sessionName},
 		{"AGENTMUX_TMUX_SESSION_NAME", sessionName},

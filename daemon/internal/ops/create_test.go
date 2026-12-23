@@ -793,11 +793,66 @@ func TestCreateSpeedRefusedForOtherAgents(t *testing.T) {
 }
 
 func TestCreatePinRefusedForOtherAgents(t *testing.T) {
-	c := newCreateEnv(t) // opencode template
+	c := newCreateEnv(t)
+	tmpl := filepath.Join(discovery.EnvDir, "tmpl.env")
+	data, _ := os.ReadFile(tmpl)
+	os.WriteFile(tmpl, []byte(strings.Replace(string(data), "AGENTMUX_AGENT=opencode", "AGENTMUX_AGENT=kilo", 1)), 0o644)
 	req := c.req()
-	req.Model = "opus"
+	req.Model = "prov/m2"
 	_, err := c.env.Create(context.Background(), req)
 	wantReason(t, err, safesend.ReasonUnsupported)
+}
+
+// An opencode -model picks any provider/model (AMUX-171): the template's
+// own provider keeps its base URL and key env; another provider is one
+// the run user's opencode is signed in to, so it is created signed in
+// with neither.
+func TestCreateOpencodeModelPin(t *testing.T) {
+	c := newCreateEnv(t) // opencode template on ollama/m1
+	req := c.req()
+	req.Instance, req.Branch, req.Model = "task-same", "feature/same", "ollama/m2"
+	if _, err := c.env.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.d.created[0]; r.Provider != "ollama" || r.Model != "m2" || r.ProviderBaseUrl != "http://localhost:1/v1" || r.ProviderApiKeyEnv != "KEY_VAR" || r.ProviderSignedIn {
+		t.Errorf("same provider: %+v", r)
+	}
+	req = c.req()
+	req.Instance, req.Branch, req.Model = "task-other", "feature/other", "subco/mdl-2"
+	res, err := c.env.Create(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := c.d.created[1]; r.Provider != "subco" || r.Model != "mdl-2" || r.ProviderBaseUrl != "" || r.ProviderApiKeyEnv != "" || !r.ProviderSignedIn {
+		t.Errorf("signed-in provider: %+v", r)
+	}
+	if res.Session.Provider != "subco" || res.Session.Model != "mdl-2" {
+		t.Errorf("session: %+v", res.Session)
+	}
+	// No pin: the template's provider, exactly as before.
+	req = c.req()
+	req.Instance, req.Branch = "task-plain", "feature/plain"
+	if _, err := c.env.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.d.created[2]; r.Provider != "ollama" || r.Model != "m1" || r.ProviderSignedIn {
+		t.Errorf("no pin: %+v", r)
+	}
+	for _, bad := range []string{"noslash", "/m", "p/", "p/m x"} {
+		req = c.req()
+		req.Model = bad
+		_, err := c.env.Create(context.Background(), req)
+		wantReason(t, err, safesend.ReasonInvalid)
+	}
+	req = c.req()
+	req.Model, req.Effort = "subco/mdl-2", "high"
+	_, err = c.env.Create(context.Background(), req)
+	wantReason(t, err, safesend.ReasonUnsupported)
+	// A different model for an existing instance is refused, not ignored.
+	req = c.req()
+	req.Instance, req.Branch, req.Model = "task-other", "feature/other", "subco/mdl-3"
+	_, err = c.env.Create(context.Background(), req)
+	wantReason(t, err, safesend.ReasonInvalid)
 }
 
 // TestCreateRetryAfterFailureStillReportsBaseCommit: the first create makes
