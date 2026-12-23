@@ -1,7 +1,11 @@
 package catalogue
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/runas"
@@ -23,13 +27,116 @@ var runnerBinaries = map[string]string{
 // under launchd gets only /usr/bin:/bin:/usr/sbin:/sbin as PATH, so a plain
 // PATH lookup reported every runner on a Mac as not installed (AMUX-144).
 // It runs nothing.
+//
+// A runner that was found on the last check is looked for again for up to
+// runnerRecheckWindow before it is called missing: a self-update (Claude
+// Code's, for one) removes the executable for a few seconds, and one look
+// then made every model on that runner unavailable (AMUX-169). A runner
+// never seen, or one gone past the window, is reported missing. The last
+// result is kept in memory and, for a non-root user, in RunnersSeenPath,
+// so a one-shot `agentmux models list` knows what the previous one found.
 func LocalRunners() map[string]bool {
 	out := map[string]bool{}
+	var gone []string
 	for r, bin := range runnerBinaries {
-		_, err := runas.CurrentUserLookPath(bin)
+		_, err := runnerLookPath(bin)
 		out[r] = err == nil
+		if !out[r] && runnerSeen(r) {
+			gone = append(gone, r)
+		}
 	}
+	if len(gone) > 0 {
+		deadline := runnerNow().Add(runnerRecheckWindow)
+		for len(gone) > 0 && runnerNow().Before(deadline) {
+			runnerSleep(runnerRecheckInterval)
+			still := gone[:0]
+			for _, r := range gone {
+				if _, err := runnerLookPath(runnerBinaries[r]); err == nil {
+					out[r] = true
+				} else {
+					still = append(still, r)
+				}
+			}
+			gone = still
+		}
+	}
+	runnersMu.Lock()
+	changed := false
+	for r, present := range out {
+		if lastRunners[r] != present {
+			changed = true
+		}
+		lastRunners[r] = present
+	}
+	if changed && os.Geteuid() != 0 {
+		saveRunnersSeen(RunnersSeenPath(runas.CurrentUserHome()), lastRunners)
+	}
+	runnersMu.Unlock()
 	return out
+}
+
+// How long, and how often, a runner seen last time is looked for again.
+// Variables so tests can shorten them.
+var (
+	runnerRecheckWindow   = 8 * time.Second
+	runnerRecheckInterval = 250 * time.Millisecond
+	runnerLookPath        = runas.CurrentUserLookPath
+	runnerSleep           = time.Sleep
+	runnerNow             = time.Now
+)
+
+var (
+	runnersMu     sync.Mutex
+	lastRunners   = map[string]bool{}
+	runnersLoaded bool
+)
+
+func runnerSeen(r string) bool {
+	runnersMu.Lock()
+	defer runnersMu.Unlock()
+	if !runnersLoaded {
+		runnersLoaded = true
+		for k, v := range loadRunnersSeen(RunnersSeenPath(runas.CurrentUserHome())) {
+			if _, ok := lastRunners[k]; !ok {
+				lastRunners[k] = v
+			}
+		}
+	}
+	return lastRunners[r]
+}
+
+// RunnersSeenPath is where the last runner check is kept.
+func RunnersSeenPath(home string) string {
+	return filepath.Join(home, ".local", "state", "agentmux", "runners-seen.json")
+}
+
+// loadRunnersSeen reads the last check; a missing or unreadable file is
+// nothing seen.
+func loadRunnersSeen(path string) map[string]bool {
+	var m map[string]bool
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// saveRunnersSeen writes the last check atomically. A failure only loses
+// the memory, so it is ignored.
+func saveRunnersSeen(path string, m map[string]bool) {
+	b, err := json.Marshal(m)
+	if err != nil || os.MkdirAll(filepath.Dir(path), 0o755) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".runners-seen-*")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(b)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), path) != nil {
+		_ = os.Remove(tmp.Name())
+	}
 }
 
 // HostReport is what a check of one host found. Err is set when the
