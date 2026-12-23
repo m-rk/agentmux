@@ -370,7 +370,9 @@ func ClaudeModel(src Source) (string, error) {
 
 // ClaudeModelAndSpeed is ClaudeModel plus the speed ("standard" or "fast")
 // recorded on that same newest assistant reply (message.usage.speed), empty
-// when the transcript predates the field.
+// when the transcript predates the field. Only the end of the transcript is
+// read (see tailScan): both are empty when no assistant reply is near
+// enough to the end.
 func ClaudeModelAndSpeed(src Source) (string, string, error) {
 	ids, _, err := claudeFiles(src)
 	if err != nil || len(ids) == 0 {
@@ -381,21 +383,37 @@ func ClaudeModelAndSpeed(src Source) (string, string, error) {
 		return "", "", err
 	}
 	defer f.Close()
-	model, speed := "", ""
-	err = eachLine(f, claudeMaxLine, func(line []byte) bool {
-		var rec struct {
-			Type    string `json:"type"`
-			Message struct {
-				Model string `json:"model"`
-				Usage struct {
-					Speed string `json:"speed"`
-				} `json:"usage"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &rec) == nil && rec.Type == "assistant" && rec.Message.Model != "" && rec.Message.Model != "<synthetic>" {
-			model, speed = rec.Message.Model, rec.Message.Usage.Speed
-		}
-		return true
+	info, err := f.Stat()
+	if err != nil {
+		return "", "", err
+	}
+	return claudeModelAndSpeedAt(f, info.Size())
+}
+
+// claudeModelAndSpeedAt reads the newest assistant reply's model and speed
+// from the end of a transcript of size bytes.
+func claudeModelAndSpeedAt(r io.ReaderAt, size int64) (model, speed string, err error) {
+	tailScan(r, size, func(w io.Reader, cut bool) bool {
+		found := false
+		err = eachTailLine(w, cut, claudeMaxLine, func(line []byte) bool {
+			if !bytes.Contains(line, []byte(`"assistant"`)) {
+				return true
+			}
+			var rec struct {
+				Type    string `json:"type"`
+				Message struct {
+					Model string `json:"model"`
+					Usage struct {
+						Speed string `json:"speed"`
+					} `json:"usage"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(line, &rec) == nil && rec.Type == "assistant" && rec.Message.Model != "" && rec.Message.Model != "<synthetic>" {
+				model, speed, found = rec.Message.Model, rec.Message.Usage.Speed, true
+			}
+			return true
+		})
+		return found || err != nil
 	})
 	return model, speed, err
 }

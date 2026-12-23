@@ -21,7 +21,7 @@ func runningMeta(thread string) string {
 }
 
 // runningFiller is a line larger than CodexRunning's first window.
-var runningFiller = `{"type":"response_item","payload":{"text":"` + strings.Repeat("y", codexRunningWindow+100) + `"}}`
+var runningFiller = `{"type":"response_item","payload":{"text":"` + strings.Repeat("y", tailFirstWindow+100) + `"}}`
 
 func writeLines(t *testing.T, path string, lines []string, mtime time.Time) {
 	t.Helper()

@@ -288,13 +288,6 @@ func codexRolloutModels(r io.Reader, whole bool, want map[codexTotalKey]bool) ma
 	return found
 }
 
-// codexRunningWindow is the first window CodexRunning reads from the end of
-// a rollout file, and codexRunningMax the most it reads.
-const (
-	codexRunningWindow = 64 << 10
-	codexRunningMax    = 64 << 20
-)
-
 // CodexRunning is the model and reasoning effort a codex session is
 // running: those of the last turn_context record in the rollout file of
 // its newest run thread. The thread id ties the rollout to this instance,
@@ -320,24 +313,19 @@ func CodexRunning(ctx context.Context, src Source) (model, effort string) {
 	if err != nil {
 		return "", ""
 	}
-	for window := int64(codexRunningWindow); ; window *= 4 {
-		start := max(info.Size()-window, 0)
+	tailScan(f, info.Size(), func(w io.Reader, cut bool) bool {
 		var found bool
-		model, effort, found = codexLastTurnContext(io.NewSectionReader(f, start, info.Size()-start), start > 0)
-		if found || start == 0 || window >= codexRunningMax {
-			return model, effort
-		}
-	}
+		model, effort, found = codexLastTurnContext(w, cut)
+		return found
+	})
+	return model, effort
 }
 
 // codexLastTurnContext returns the model and effort of r's last
 // turn_context record. When cut is true r starts mid-file, so its first
 // line, which may be cut short, is skipped.
 func codexLastTurnContext(r io.Reader, cut bool) (model, effort string, found bool) {
-	_ = eachLineAt(r, codexMaxLine, func(off int64, b []byte) bool {
-		if cut && off == 0 {
-			return true
-		}
+	_ = eachTailLine(r, cut, codexMaxLine, func(b []byte) bool {
 		if !bytes.Contains(b, []byte(`"turn_context"`)) {
 			return true
 		}

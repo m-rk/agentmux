@@ -351,8 +351,8 @@ unchanged (see [codex-run.md](codex-run.md)).
 
 Confirm what started with `sessions status`: for claude-code it reports
 `claude.pinned_model`, `claude.pinned_effort` and `claude.actual_model` (the
-model the newest transcript's assistant replies used; empty until the first
-reply), and `claude.mismatch: true` when the two disagree. A caller that
+model the newest transcript's assistant replies used, read from the end of
+the file; empty until the first reply, or when none is in its last 64 MB), and `claude.mismatch: true` when the two disagree. A caller that
 posts the launch should read `actual_model`, say so on a mismatch, and raise
 a question rather than carry on. The gateway of an older host ignores the
 unknown `model`/`effort` fields, so check `status` rather than assuming.
