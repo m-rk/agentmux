@@ -347,6 +347,8 @@ the old pin is restored if delivery fails. A value that already matches, or
 no flags, leaves the session untouched. Restarting ends the live conversation
 (it is resumed only if the instance has a `AGENTMUX_RESUME` session), so pass
 a different model or effort only to an idle session or one made for the run.
+A model the [catalogue](model-catalogue.md#what-sessions-run--model-accepts)
+doesn't offer is refused (`unsupported`), for every agent.
 An unsupported model or effort is refused (`invalid`) before anything
 changes, as is `-sandbox` or a `#thread` suffix; the same flags on codex are
 unchanged (see [codex-run.md](codex-run.md)).

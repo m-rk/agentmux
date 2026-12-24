@@ -23,6 +23,9 @@ agentmux sessions status 'task-1@build-box#THREAD_ID'
 agentmux sessions read   'task-1@build-box#THREAD_ID'
 ```
 
+`-model` must be one the [catalogue](model-catalogue.md#what-sessions-run--model-accepts)
+offers for codex on that host.
+
 A run launches `codex exec --json -C <worktree> -s <sandbox> [-m M] [-c
 model_reasoning_effort=E] -` with the prompt on stdin from a private file. A
 continue is the same with `resume <thread_id>` before the trailing `-`. Output

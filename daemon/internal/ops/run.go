@@ -353,6 +353,9 @@ func (e Env) run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if strings.TrimSpace(req.Speed) != "" && src.Agent != "claude-code" {
 		return RunResult{}, Refuse(safesend.ReasonUnsupported, "-speed is for claude-code instances only; %s runs %s", addr.Instance, src.Agent)
 	}
+	if err := CheckRunModel(src.Agent, addr.Host, req.Model); err != nil {
+		return RunResult{}, err
+	}
 	if src.Agent == "codex" {
 		return e.runCodex(ctx, req, addr, text, fields, workdir)
 	}

@@ -27,6 +27,10 @@ func TestMain(m *testing.M) {
 		return filepath.Join(testRoot, strings.ReplaceAll(filepath.Clean(home), string(filepath.Separator), "_"), "send-audit.jsonl")
 	}
 	sendHome = func(string) string { return filepath.Join(testRoot, "home") }
+	// Nor may a test be judged by the developer's own model catalogue.
+	runCataloguePaths = func() (string, string) {
+		return filepath.Join(testRoot, "catalogue.yaml"), filepath.Join(testRoot, "model-tests.json")
+	}
 	code := m.Run()
 	if own {
 		os.RemoveAll(testRoot)

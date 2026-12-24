@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/address"
@@ -40,7 +41,7 @@ func runSessionsRun(args []string) {
 	var labels labelFlags
 	fs.Var(&labels, "label", "amp thread label; repeatable, rides -l on every run so `amp threads list --label X` finds it")
 	mode := fs.String("mode", "", "explicit amp -m/--mode for this run only, overriding the host file and the instance override")
-	model := fs.String("model", "", "codex or claude-code: model for this run (codex default: the instance's model; claude-code: pinned on the instance and the session relaunched when it differs, unknown values refused); amp: provider/name, run on whichever connected provider serves it, instead of -mode")
+	model := fs.String("model", "", "codex or claude-code: model for this run (codex default: the instance's model; claude-code: pinned on the instance and the session relaunched when it differs, unknown values refused); amp: provider/name, run on whichever connected provider serves it, instead of -mode. Refused unless `agentmux models list` shows it on, tested ok and available for that runner and host")
 	speed := fs.String("speed", "", "claude-code: standard or fast (fast mode, set at launch through the session's settings); other agents refuse it")
 	effort := fs.String("effort", "", "codex: reasoning effort for this run (-c model_reasoning_effort=...); claude-code: low, medium, high, xhigh or max (claude --effort); amp: the same, with -model on a new thread (amp --effort)")
 	sandbox := fs.String("sandbox", "", "codex only: read-only or workspace-write (default); danger-full-access needs AGENTMUX_CODEX_ALLOW_UNSAFE_SANDBOX=1 on the instance")
@@ -90,7 +91,7 @@ func runSessionsRun(args []string) {
 		ctx, cancel := context.WithTimeout(context.Background(), gatewayclient.RunTimeout+time.Minute)
 		defer cancel()
 		var rerr error
-		res, rerr = route.Remote.Run(ctx, gatewayapi.RunRequest{Address: req.Address, Text: req.Text, Title: req.Title, Labels: req.Labels, Mode: req.Mode, DryRun: req.DryRun, Template: req.Template, Model: req.Model, Effort: req.Effort, Sandbox: req.Sandbox, Speed: req.Speed})
+		res, rerr = runRemote(ctx, route.Remote, gatewayapi.RunRequest{Address: req.Address, Text: req.Text, Title: req.Title, Labels: req.Labels, Mode: req.Mode, DryRun: req.DryRun, Template: req.Template, Model: req.Model, Effort: req.Effort, Sandbox: req.Sandbox, Speed: req.Speed})
 		if rerr != nil {
 			e := ops.AsError(rerr)
 			failRunError(*jsonOut, req.Address, e)
@@ -125,6 +126,38 @@ func runSessionsRun(args []string) {
 		return
 	}
 	fmt.Printf("thread   %s\nurl      %s\nstate    %s\n", res.Address, res.ThreadURL, res.State)
+}
+
+// remoteRunner is the gateway call runRemote makes.
+type remoteRunner interface {
+	Run(ctx context.Context, req gatewayapi.RunRequest) (gatewayapi.RunResponse, error)
+}
+
+// runRemote runs on another host through its gateway. That host usually has
+// no catalogue, so a -model is checked here first against this machine's
+// (AMUX-183). Which agent the instance runs is only known there: a dry run
+// says so and starts nothing.
+func runRemote(ctx context.Context, c remoteRunner, req gatewayapi.RunRequest) (gatewayapi.RunResponse, error) {
+	if strings.TrimSpace(req.Model) == "" {
+		return c.Run(ctx, req)
+	}
+	addr, err := address.Parse(req.Address)
+	if err != nil {
+		return gatewayapi.RunResponse{}, ops.Refuse(safesend.ReasonInvalid, "%v", err)
+	}
+	dry := req
+	dry.DryRun = true
+	plan, err := c.Run(ctx, dry)
+	if err != nil {
+		return gatewayapi.RunResponse{}, err
+	}
+	if err := ops.CheckRunModel(plan.Agent, addr.Host, req.Model); err != nil {
+		return gatewayapi.RunResponse{}, err
+	}
+	if req.DryRun {
+		return plan, nil
+	}
+	return c.Run(ctx, req)
 }
 
 // labelFlags is a repeatable -label flag.

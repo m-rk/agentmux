@@ -284,6 +284,27 @@ Each Amp mode is its own offering with a `mode`. A launch passes it instead of
 the host-wide `mode:` in `amp.yaml`: `agentmux sessions run -mode MODE`, or
 `-amp-mode MODE` when creating an instance.
 
+## What `sessions run -model` accepts
+
+`agentmux sessions run -model M` runs only what `models list` offers for the
+instance's runner on its host, whoever makes the model: listed, on, not marked
+unavailable, and with its last test ok. Anything else is refused
+(`unsupported`) before anything changes, saying which of those it is; a model
+whose last test failed and one never tested are told apart. A dry run is
+checked the same way.
+
+- `M` is the name that runner is given: the route's `launch.model`.
+- A Claude alias (`opus`, `sonnet`, `haiku`, `fable`) is judged as the newest
+  model of that line in the catalogue. `best` and `opusplan` name no one model
+  and are refused. A `[1m]` suffix is ignored.
+- Without `-model` nothing is checked: the instance runs on the model it has.
+  Sends, continues without `-model` and restarts are unaffected.
+- The runner is not looked for again, so a runner in the middle of updating
+  itself does not make its models unavailable to a run.
+- For another host, the calling machine's catalogue decides, after a dry run
+  there has said which agent the instance runs. A machine with no catalogue
+  file checks nothing.
+
 ## Fuel
 
 `fuel[]` records caps that can't be read from a provider as `cap_source:
