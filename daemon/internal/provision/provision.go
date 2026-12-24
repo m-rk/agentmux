@@ -729,6 +729,12 @@ func tailLines(path string, minLines int) ([][]byte, error) {
 	}
 }
 
+// ClaudeTranscriptPath is where Claude Code keeps the chat sessionID of
+// workdir, for a user whose home is home.
+func ClaudeTranscriptPath(home, workdir, sessionID string) string {
+	return filepath.Join(home, ".claude", "projects", slugifyWorkdir(workdir), sessionID+".jsonl")
+}
+
 // slugifyWorkdir mirrors Claude Code's own (undocumented, empirically
 // confirmed) project-directory naming: every "/" and "." becomes "-".
 func slugifyWorkdir(workdir string) string {

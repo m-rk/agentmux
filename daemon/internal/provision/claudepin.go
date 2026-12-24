@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Registry keys holding a claude-code instance's pinned model and effort.
@@ -13,6 +14,9 @@ import (
 const (
 	ClaudeModelKey  = "AGENTMUX_CLAUDE_MODEL"
 	ClaudeEffortKey = "AGENTMUX_CLAUDE_EFFORT"
+	// ClaudeModelAtKey is when the model pin was set (RFC 3339), so a restart
+	// can tell whether a /model in the chat came before or after it.
+	ClaudeModelAtKey = "AGENTMUX_CLAUDE_MODEL_AT"
 	// ClaudeSpeedKey pins the session's speed: "fast" or "standard".
 	ClaudeSpeedKey = "AGENTMUX_CLAUDE_SPEED"
 )
@@ -36,6 +40,15 @@ func CleanClaudeModel(model string) (string, error) {
 		return model, nil
 	}
 	return "", fmt.Errorf("unsupported claude model %q: want an alias such as opus or sonnet, or a full id such as claude-<family>-<version>", model)
+}
+
+// ClaudePinTime is the ClaudeModelAtKey value for a model pinned now, or ""
+// when there is no pin.
+func ClaudePinTime(model string) string {
+	if model == "" {
+		return ""
+	}
+	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 // CleanClaudeEffort validates a pinned claude effort; empty means no pin.

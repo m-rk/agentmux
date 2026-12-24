@@ -224,6 +224,7 @@ func createClaudeCode(opts Options) (string, error) {
 		{"AGENTMUX_RESUME", opts.ResumeSessionID},
 		{"AGENTMUX_COMPACT_ON_UPDATE", opts.CompactOnUpdate},
 		{ClaudeModelKey, claudeModel},
+		{ClaudeModelAtKey, ClaudePinTime(claudeModel)},
 		{ClaudeEffortKey, claudeEffort},
 		{ClaudeSpeedKey, claudeSpeed},
 	}, envFields...))

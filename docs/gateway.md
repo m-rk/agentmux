@@ -305,7 +305,9 @@ full id (`claude-<family>-<version>`); `-effort` is `low`, `medium`, `high`,
 `xhigh` or `max`. They are recorded in the instance's registry
 (`AGENTMUX_CLAUDE_MODEL`, `AGENTMUX_CLAUDE_EFFORT`) before the first launch
 and passed as `claude --model` / `--effort` on every launch, so a restart
-keeps them. Without a pin the new instance inherits the template's pin, and
+keeps them. A model chosen later with `/model` in the chat replaces the
+pinned one at the next restart, and is kept in an unpinned session too, even
+if Claude hasn't replied since (AMUX-186). Without a pin the new instance inherits the template's pin, and
 a template with none launches with no flags, exactly as before.
 
 An unsupported model or effort is refused (`invalid`) before anything is

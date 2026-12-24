@@ -135,6 +135,10 @@ func TestRunClaudeRealRun(t *testing.T) {
 			if fields[provision.ClaudeModelKey] != tc.wantModel || fields[provision.ClaudeEffortKey] != tc.wantEffort {
 				t.Fatalf("pin = %q/%q, want %q/%q", fields[provision.ClaudeModelKey], fields[provision.ClaudeEffortKey], tc.wantModel, tc.wantEffort)
 			}
+			// Only a model that was asked for and delivered is timed.
+			if timed := fields[provision.ClaudeModelAtKey] != ""; timed != (tc.wantRelaunch && tc.model != "" && !tc.wantErr) {
+				t.Fatalf("pin time = %q", fields[provision.ClaudeModelAtKey])
+			}
 		})
 	}
 }

@@ -69,6 +69,7 @@ func (e Env) runClaude(ctx context.Context, req RunRequest, addr address.Address
 	if err != nil {
 		return RunResult{}, Refuse(safesend.ReasonInvalid, "%v", err)
 	}
+	curModelAt := fields[provision.ClaudeModelAtKey]
 	curModel, curEffort, curSpeed := fields[provision.ClaudeModelKey], fields[provision.ClaudeEffortKey], fields[provision.ClaudeSpeedKey]
 	newModel, newEffort, newSpeed := curModel, curEffort, curSpeed
 	if model != "" {
@@ -93,15 +94,24 @@ func (e Env) runClaude(ctx context.Context, req RunRequest, addr address.Address
 	ctx, cancel := context.WithTimeout(ctx, runTimeout+claudeRelaunchWait)
 	defer cancel()
 	if relaunch {
+		if model != "" {
+			// Asked for now, so it beats any earlier /model in the chat.
+			if err := session.SetRegistryField(addr.Instance, provision.ClaudeModelAtKey, provision.ClaudePinTime(model)); err != nil {
+				return RunResult{}, Refuse(safesend.ReasonFailed, "recording model for %s: %v", addr.Instance, err)
+			}
+		}
 		if err := session.SetRegistryField(addr.Instance, provision.ClaudeModelKey, newModel); err != nil {
+			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelAtKey, curModelAt)
 			return RunResult{}, Refuse(safesend.ReasonFailed, "recording model for %s: %v", addr.Instance, err)
 		}
 		if err := session.SetRegistryField(addr.Instance, provision.ClaudeEffortKey, newEffort); err != nil {
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelKey, curModel)
+			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelAtKey, curModelAt)
 			return RunResult{}, Refuse(safesend.ReasonFailed, "recording effort for %s: %v", addr.Instance, err)
 		}
 		if err := session.SetRegistryField(addr.Instance, provision.ClaudeSpeedKey, newSpeed); err != nil {
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelKey, curModel)
+			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelAtKey, curModelAt)
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeEffortKey, curEffort)
 			return RunResult{}, Refuse(safesend.ReasonFailed, "recording speed for %s: %v", addr.Instance, err)
 		}
@@ -111,6 +121,7 @@ func (e Env) runClaude(ctx context.Context, req RunRequest, addr address.Address
 			// Put the old pin back so a later restart does not silently
 			// pick up a pin whose run never happened.
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelKey, curModel)
+			_ = session.SetRegistryField(addr.Instance, provision.ClaudeModelAtKey, curModelAt)
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeEffortKey, curEffort)
 			_ = session.SetRegistryField(addr.Instance, provision.ClaudeSpeedKey, curSpeed)
 		}
