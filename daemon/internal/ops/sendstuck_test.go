@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/pb"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/safesend"
 )
@@ -297,5 +298,191 @@ func TestNewSessionGetsMoreEnters(t *testing.T) {
 	}
 	if last := time.Duration(sendYoungPresses) * 2 * time.Second; last != 30*time.Second {
 		t.Fatalf("the last Enter comes after %s", last)
+	}
+}
+
+// byHand is boxDaemon with a person at the terminal: just after the pane has
+// been looked at for the after-th time, they submit what is in the box.
+type byHand struct {
+	*boxDaemon
+	after int
+	looks int
+}
+
+func (d *byHand) ViewPane(ctx context.Context, req *pb.ViewPaneRequest) (*pb.ViewPaneResponse, error) {
+	res, err := d.boxDaemon.ViewPane(ctx, req)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.looks++; d.looks == d.after {
+		d.deaf = 0
+		d.enter()
+	}
+	return res, err
+}
+
+func boxResend(env Env, addr, text string) SendResult {
+	return env.Send(context.Background(), SendRequest{Address: addr, Text: text, Via: "sent", By: "alice", Resend: true})
+}
+
+// leaveStuck sends text to a session that ignores Enter, then lets the
+// session take Enters again.
+func leaveStuck(t *testing.T, env Env, d *boxDaemon, addr, text string) {
+	t.Helper()
+	d.mu.Lock()
+	d.deaf = never
+	d.mu.Unlock()
+	if res := boxSend(env, addr, text); res.Reason != safesend.ReasonStuck {
+		t.Fatalf("res = %+v, want stuck", res)
+	}
+	d.mu.Lock()
+	d.deaf, d.enters = 0, 0
+	d.mu.Unlock()
+}
+
+// TestResendPressesEnterOnly is AMUX-187: a resend submits the message that
+// is still in the box, whole or as a paste label, and pastes nothing.
+func TestResendPressesEnterOnly(t *testing.T) {
+	fastPresses(t)
+	for _, label := range []string{"", "[Pasted text #1 +1 lines]"} {
+		d := &boxDaemon{label: label}
+		env, addr := startBox(t, d)
+		leaveStuck(t, env, d, addr, "one")
+		d.mu.Lock()
+		d.deaf = never
+		d.mu.Unlock()
+		if res := boxResend(env, addr, "one"); res.Reason != safesend.ReasonStuck || d.box != "[sent by alice]\none" {
+			t.Fatalf("res = %+v, box %q, want still stuck", res, d.box)
+		}
+		d.mu.Lock()
+		d.deaf = 0
+		d.mu.Unlock()
+		audit := newAudit(t)
+		res := boxResend(env, addr, "one")
+		if got := strings.Join(d.got(), "|"); !res.OK || res.SubmittedAt == nil || got != "one" || outcomes(audit()) != "delivered" {
+			t.Fatalf("res = %+v, submitted %q", res, got)
+		}
+	}
+}
+
+// TestResendOfRun: a message `sessions run` left stuck has no provenance
+// line. A resend knows it by its text, and reports its hash.
+func TestResendOfRun(t *testing.T) {
+	fastPresses(t)
+	d := &boxDaemon{deaf: never}
+	env, addr := startBox(t, d)
+	_, err := env.Run(context.Background(), RunRequest{Address: addr, Text: "one"})
+	if e := AsError(err); e.Reason != safesend.ReasonStuck {
+		t.Fatalf("err = %+v", e)
+	}
+	d.mu.Lock()
+	d.deaf = 0
+	d.mu.Unlock()
+	audit := newAudit(t)
+	res := boxResend(env, addr, "one")
+	_, sum := safesend.Digest("one")
+	entries := audit()
+	if !res.OK || res.SHA256 != sum || strings.Join(d.submitted, "|") != "one" {
+		t.Fatalf("res = %+v, submitted %q", res, d.submitted)
+	}
+	if outcomes(entries) != "delivered" || entries[0].SHA256 != sum {
+		t.Fatalf("audit = %+v", entries)
+	}
+}
+
+// TestResendAfterSubmitByHand: a person submits the stuck message between
+// the caller's look at the box and the resend's, or after any of the resend's
+// own looks. It arrives once, and is only called sent if the resend pressed
+// Enter too.
+func TestResendAfterSubmitByHand(t *testing.T) {
+	oldWait, oldPresses := sendPressWait, sendPresses
+	sendPressWait, sendPresses = 50*time.Millisecond, 1
+	t.Cleanup(func() { sendPressWait, sendPresses = oldWait, oldPresses })
+	for _, turn := range []time.Duration{0, time.Minute} { // the turn it starts: over at once, or still running
+		// Before the resend looks at all, then after each look in turn until
+		// the one that Enter follows.
+		pressed := false
+		for after := 0; !pressed; after++ {
+			if after > 50 {
+				t.Fatal("the resend never got to Enter")
+			}
+			d := &byHand{boxDaemon: &boxDaemon{turn: turn}}
+			env, addr := startBox(t, d)
+			leaveStuck(t, env, d.boxDaemon, addr, "one")
+			d.mu.Lock()
+			d.looks, d.after = 0, after
+			if after == 0 {
+				d.enter()
+			}
+			d.mu.Unlock()
+			audit := newAudit(t)
+			res := boxResend(env, addr, "one")
+			if got := strings.Join(d.got(), "|"); got != "one" || d.box != "" {
+				t.Fatalf("look %d: submitted %q, box %q, want it once", after, got, d.box)
+			}
+			if pressed = d.enters > 0; pressed {
+				if !res.OK {
+					t.Fatalf("look %d: res = %+v", after, res)
+				}
+				continue
+			}
+			if res.OK || res.Reason != safesend.ReasonGone || res.Retryable || outcomes(audit()) != "gone" {
+				t.Fatalf("look %d: res = %+v, want gone", after, res)
+			}
+		}
+	}
+}
+
+// TestResendTouchesNothingElse: whatever else the box holds is neither
+// pressed on nor pasted over.
+func TestResendTouchesNothingElse(t *testing.T) {
+	fastPresses(t)
+	const msg = "[sent by alice]\none"
+	for _, tc := range []struct {
+		name   string
+		stuck  string // left stuck first
+		box    string // then put in the box, if set
+		busy   time.Duration
+		reason safesend.Reason
+	}{
+		{name: "never sent", reason: safesend.ReasonGone},
+		{name: "a person's draft", stuck: "one", box: "half a message", reason: safesend.ReasonGone},
+		{name: "message added to", stuck: "one", box: msg + " and more", reason: safesend.ReasonGone},
+		{name: "another stuck message", stuck: "two", reason: safesend.ReasonGone},
+		{name: "same words, no record", box: msg, reason: safesend.ReasonDraft},
+		{name: "a run's words, no record", box: "one", reason: safesend.ReasonDraft},
+		{name: "still there, mid-turn", stuck: "one", box: msg, busy: time.Minute, reason: safesend.ReasonBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &boxDaemon{}
+			env, addr := startBox(t, d)
+			if tc.stuck != "" {
+				leaveStuck(t, env, d, addr, tc.stuck)
+			}
+			if tc.box != "" {
+				d.set(tc.box, tc.busy)
+			}
+			before := d.box
+			res := boxResend(env, addr, "one")
+			if res.OK || res.Reason != tc.reason {
+				t.Fatalf("res = %+v, want %s", res, tc.reason)
+			}
+			if d.enters != 0 || len(d.submitted) != 0 || d.box != before {
+				t.Fatalf("%d Enters, submitted %q, box %q", d.enters, d.submitted, d.box)
+			}
+		})
+	}
+}
+
+// TestResendRefusals: agents whose box can't be read, and a doorbell.
+func TestResendRefusals(t *testing.T) {
+	for _, agent := range []string{"opencode", "codex", "amp"} {
+		addr := newModelRunEnv(t, agent)
+		if res := boxResend(Env{}, addr, "one"); res.Reason != safesend.ReasonUnsupported {
+			t.Errorf("%s: res = %+v", agent, res)
+		}
+	}
+	res := Env{}.Send(context.Background(), SendRequest{Address: "inst@h", Text: "one", Via: "sent", By: "alice", Resend: true, Doorbell: true})
+	if res.Reason != safesend.ReasonInvalid {
+		t.Errorf("doorbell: res = %+v", res)
 	}
 }

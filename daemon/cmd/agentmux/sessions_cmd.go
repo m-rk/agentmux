@@ -37,7 +37,7 @@ const sessionsUsage = `usage:
   agentmux sessions threads [-json] [-hosts PATH] <instance>@<host>
   agentmux sessions read [-json] [-hosts PATH] [-limit N] [-cursor C] <instance>@<host>[#<thread>]
   agentmux sessions send -by PRINCIPAL [-via relayed|dispatched|sent] [-from REF] [-correlation ID]
-                         [-hosts PATH] [-wait DUR] [-midturn] [-json] <instance>@<host>[#<thread>] (TEXT | -file PATH|-)
+                         [-hosts PATH] [-wait DUR] [-midturn] [-resend] [-json] <instance>@<host>[#<thread>] (TEXT | -file PATH|-)
   agentmux sessions create [-json] [-dry-run] [-socket PATH] [-hosts PATH] -template <instance>@<host> -instance NAME -branch B
                            [-base BRANCH] [-worktree NAME] [-allow-file PATH ...] [-model MODEL] [-effort EFFORT] [-speed standard|fast] [-env KEY=VALUE ...]
   agentmux sessions chat [-json] [-dry-run] -template <opencode-instance>@<host> -instance NAME -model PROVIDER/MODEL

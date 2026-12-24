@@ -255,7 +255,7 @@ Each phase is shippable and useful alone.
 
    ```text
    agentmux sessions send -by PRINCIPAL [-via relayed|dispatched|sent] [-from REF]
-                          [-correlation ID] [-wait DUR] [-confirm DUR] [-doorbell] [-midturn] [-json]
+                          [-correlation ID] [-wait DUR] [-confirm DUR] [-doorbell] [-midturn] [-resend] [-json]
                           <instance>@<host>[#<thread>] (TEXT | -file PATH|-)
    ```
 
@@ -331,6 +331,22 @@ Each phase is shippable and useful alone.
      unsent text still refuses, `-wait` is not used when the message can go
      in at once, other agents are refused as `unsupported`, and it can't be
      combined with `-doorbell`.
+   - `-resend` (gateway field `resend`) is for a message an earlier send left
+     stuck in a Claude Code session's input box. It takes the same text,
+     `-via`, `-from` and sender as that send, since together they make up the
+     message; one that `sessions run` left there has no such line and is
+     known by its text. If the box still holds exactly that message, Enter is pressed
+     on it as above and the result is that of an ordinary send: sent, or
+     `stuck` again. If it doesn't, the resend is refused as `gone`, even
+     mid-turn. A resend never pastes, so a message that someone submits by
+     hand between a caller's look at the box and the resend still arrives
+     once. `gone` doesn't say how the message left: it may have been
+     submitted, changed or cleared, so read the thread to find out. While
+     the message is there but the session is mid-turn, `busy`, `-wait` and
+     `-midturn` work as for any send. The same words in the box with no
+     record of agentmux having left them there are a `draft`. Other agents
+     are refused as `unsupported`, and it can't be combined with `-doorbell`.
+     An agentmux that predates it refuses the flag or field and sends nothing.
    - Every attempt appends one line to
      `~/.local/state/agentmux/send-audit.jsonl` (0600): time, principal,
      verb, source, address, thread, correlation, byte count, SHA-256 of the
@@ -357,7 +373,8 @@ Each phase is shippable and useful alone.
    (retryable), `prompt` (needs a person), `draft` (unsent text stayed in
    the input box for a second; retryable, as it often clears by itself, and
    each try checks again), `stuck` (a message agentmux pasted won't leave the
-   input box; retryable, and a retry never pastes it twice), `unsupported`, `failed` (retryable). Readiness comes
+   input box; retryable, and a retry never pastes it twice), `gone` (a
+   `-resend` found its message no longer in the input box; not retryable), `unsupported`, `failed` (retryable). Readiness comes
    from the pane: each TUI's busy footer, Claude's numbered choice menu or
    "Esc to cancel", opencode/kilo permission dialogs, and Claude's input
    box: only text between the ─ rules around its ❯ line counts as a draft,

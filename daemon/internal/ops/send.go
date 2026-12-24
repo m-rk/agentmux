@@ -36,6 +36,12 @@ type SendRequest struct {
 	// gets it at its next tool round. An open prompt or unsent text in the
 	// input box still refuses.
 	Midturn bool
+	// Resend is for a message an earlier send left stuck in a Claude Code
+	// session's input box: press Enter on it if it is still there, and
+	// refuse as ReasonGone if it isn't. It never pastes. Text, Via, By and
+	// From must be those of the first send, since they make up the message;
+	// one that `sessions run` left there is known by its text alone.
+	Resend bool
 }
 
 // SendResult is the outcome, on success and on refusal.
@@ -173,6 +179,9 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 	if req.Midturn && req.Doorbell {
 		return finish(Refuse(safesend.ReasonInvalid, "-midturn and -doorbell cannot be combined"))
 	}
+	if req.Resend && req.Doorbell {
+		return finish(Refuse(safesend.ReasonInvalid, "-resend and -doorbell cannot be combined"))
+	}
 	text, err := CleanText(req.Text)
 	if err != nil {
 		return finish(Refuse(safesend.ReasonInvalid, "%v", err))
@@ -198,6 +207,9 @@ func (e Env) Send(ctx context.Context, req SendRequest) SendResult {
 
 	if req.Midturn && src.Agent != "claude-code" {
 		return finish(Refuse(safesend.ReasonUnsupported, "-midturn is only supported for claude-code instances, not %s", src.Agent))
+	}
+	if req.Resend && src.Agent != "claude-code" {
+		return finish(Refuse(safesend.ReasonUnsupported, "-resend is only supported for claude-code instances, not %s", src.Agent))
 	}
 	if src.Agent == "amp" {
 		if req.Doorbell {
@@ -233,7 +245,8 @@ func checkAuditWritable(path string) error {
 // sendTmux delivers to a TUI agent through the local daemon: check the pane,
 // paste as one message, submit, see that it has left the input box, then
 // watch for the turn starting. A message of agentmux's own that an earlier
-// send left stuck in the box is submitted first. Sends to
+// send left stuck in the box is submitted first; a Resend only ever submits
+// its own message that way, and pastes nothing. Sends to
 // one session take turns (see sendTurn): the check and the paste are one step
 // that nothing else typing into the session can come between.
 func (e Env) sendTmux(ctx context.Context, instance, agent, message string, req SendRequest, res *SendResult) error {
@@ -343,6 +356,27 @@ ready:
 			}
 			continue
 		}
+		if req.Resend && state != safesend.StatePrompt && safesend.BoxShown(agent, pane.Content) {
+			// Settled before any waiting: a message that has gone won't come
+			// back, whatever the session is doing. The same words with no
+			// record of being stuck are likely someone recalling them, so
+			// those are a draft below: not pressed, and not called gone.
+			stuck, ours := turn.stuckIn(agent, pane.Content, started)
+			bare, err := CleanText(req.Text)
+			if err != nil {
+				return Refuse(safesend.ReasonInvalid, "%v", err)
+			}
+			if n, sum := safesend.Digest(bare); ours && stuck.Entry.Via == "run" && stuck.Entry.SHA256 == sum {
+				// A run's message has no provenance line.
+				message, entry.Bytes, entry.SHA256 = bare, n, sum
+				res.Bytes, res.SHA256 = n, sum
+			}
+			recalled := safesend.UnsentIn(agent, pane.Content, message) == safesend.UnsentExact ||
+				safesend.UnsentIn(agent, pane.Content, bare) == safesend.UnsentExact
+			if ours && stuck.Entry.SHA256 != entry.SHA256 || !ours && !recalled {
+				return refuseGone(instance)
+			}
+		}
 		if state == safesend.StateReady || state == safesend.StateBusy {
 			if _, unsent := safesend.UnsentDigest(agent, pane.Content); !unsent {
 				turn.forget()
@@ -393,7 +427,7 @@ ready:
 				continue
 			}
 			if ours {
-				held, _ := pressUntilSent(ctx, c, instance, started, time.Time{}, func(pane string) safesend.Unsent {
+				held, last, pressed := pressUntilSent(ctx, c, instance, started, time.Time{}, func(pane string) safesend.Unsent {
 					box, unsent := safesend.UnsentDigest(agent, pane)
 					switch {
 					case !unsent:
@@ -409,6 +443,11 @@ ready:
 					return refuseStuck(entry.SHA256, "the message is still in %s's input box: Enter didn't take", instance)
 				case held == safesend.UnsentExact:
 					return refuseStuck(stuck.Entry.SHA256, "an earlier message is stuck in %s's input box: Enter didn't take", instance)
+				case req.Resend && !pressed && held == safesend.UnsentNone:
+					// Someone else submitted or cleared it since the last look.
+					return refuseGone(instance)
+				case req.Resend && held == safesend.UnsentUnclear && safesend.BoxShown(agent, last):
+					return refuseGone(instance)
 				case held == safesend.UnsentUnclear:
 					return Refuse(safesend.ReasonDraft, "%s has unsent text in its input box", instance)
 				}
@@ -439,6 +478,9 @@ ready:
 	}
 
 	if !resent {
+		if req.Resend {
+			return refuseGone(instance) // whatever the pane said, a resend never pastes
+		}
 		if agent == "claude-code" {
 			entry.Time = time.Now().UTC()
 			turn.remember(pasted{Entry: entry, Box: safesend.BoxDigest(message)})
@@ -481,7 +523,7 @@ ready:
 					continue
 				}
 			}
-			unsent, last := pressUntilSent(ctx, c, instance, started, submitted, func(pane string) safesend.Unsent {
+			unsent, last, _ := pressUntilSent(ctx, c, instance, started, submitted, func(pane string) safesend.Unsent {
 				return safesend.UnsentIn(agent, pane, message)
 			})
 			if unsent != safesend.UnsentNone {

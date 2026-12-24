@@ -31,6 +31,7 @@ const (
 	ReasonPrompt      Reason = "prompt"      // showing a choice/permission prompt; needs a person
 	ReasonDraft       Reason = "draft"       // someone has unsent text in the input box
 	ReasonStuck       Reason = "stuck"       // a message agentmux pasted won't leave the input box
+	ReasonGone        Reason = "gone"        // a resend's message is no longer in the input box as it was
 	ReasonUnsupported Reason = "unsupported" // agent has no safe send path
 	ReasonFailed      Reason = "failed"      // delivery itself failed
 	// Gateway only.

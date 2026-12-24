@@ -180,7 +180,7 @@ func TestSendProcess(t *testing.T) {
 	_ = json.NewEncoder(os.Stdout).Encode(res)
 }
 
-func startBox(t *testing.T, d *boxDaemon) (Env, string) {
+func startBox(t *testing.T, d pb.AgentmuxDaemonServer) (Env, string) {
 	t.Helper()
 	addr := newModelRunEnv(t, "claude-code")
 	t.Cleanup(func() { os.RemoveAll(filepath.Join(testRoot, "home")) })

@@ -91,10 +91,11 @@ type paneClient interface {
 // pressUntilSent presses Enter until the message look finds has left the
 // input box. It only presses while the box holds that message and nothing
 // else. It returns what the box held in the end, and the last pane seen;
-// after an error that is what it last held. lastEnter is when Enter was last
+// after an error that is what it last held. pressed says whether it pressed
+// Enter at all. lastEnter is when Enter was last
 // pressed, zero if long ago; started is when the session started. The caller
 // holds the session's input.
-func pressUntilSent(ctx context.Context, c paneClient, instance string, started, lastEnter time.Time, look func(pane string) safesend.Unsent) (held safesend.Unsent, pane string) {
+func pressUntilSent(ctx context.Context, c paneClient, instance string, started, lastEnter time.Time, look func(pane string) safesend.Unsent) (held safesend.Unsent, pane string, pressed bool) {
 	held = safesend.UnsentUnclear
 	presses := sendPresses
 	if time.Since(started) < sendYoung {
@@ -103,26 +104,27 @@ func pressUntilSent(ctx context.Context, c paneClient, instance string, started,
 	for tries := 0; ; {
 		v, err := c.ViewPane(ctx, &pb.ViewPaneRequest{Instance: instance, Escapes: true})
 		if err != nil {
-			return held, pane
+			return held, pane, pressed
 		}
 		pane = v.Content
 		held = look(pane)
 		if held == safesend.UnsentNone {
-			return held, pane
+			return held, pane, pressed
 		}
 		if time.Since(lastEnter) >= sendPressWait {
 			if tries == presses {
-				return held, pane
+				return held, pane, pressed
 			}
 			tries++
 			lastEnter = time.Now()
 			if held == safesend.UnsentExact {
 				// A press that fails is one that didn't take.
+				pressed = true
 				_, _ = c.SendKeys(ctx, &pb.SendKeysRequest{Instance: instance, Keys: []string{"Enter"}})
 			}
 		}
 		if sleepCtx(ctx, sendTurnPoll) != nil {
-			return held, pane
+			return held, pane, pressed
 		}
 	}
 }
@@ -133,4 +135,10 @@ func refuseStuck(sha256, format string, a ...any) error {
 	e := AsError(Refuse(safesend.ReasonStuck, format, a...))
 	e.StuckSHA256 = sha256
 	return e
+}
+
+// refuseGone is the refusal for a Resend whose message isn't in the input box
+// any more. How it left isn't known: submitted, changed or cleared.
+func refuseGone(instance string) error {
+	return Refuse(safesend.ReasonGone, "the message is no longer in %s's input box; nothing was pasted", instance)
 }

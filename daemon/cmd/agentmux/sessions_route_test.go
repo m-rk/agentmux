@@ -100,10 +100,10 @@ func TestResolveRouteBrokenHostsFile(t *testing.T) {
 func TestRemoteSendRequest(t *testing.T) {
 	got := remoteSendRequest(ops.SendRequest{
 		Address: "a@box", Text: "hi", Via: "sent", By: "me", From: "t1", Correlation: "c",
-		Wait: 90 * time.Second, Confirm: 15 * time.Second, Midturn: true,
+		Wait: 90 * time.Second, Confirm: 15 * time.Second, Midturn: true, Resend: true,
 	})
 	if got.Address != "a@box" || got.Text != "hi" || got.Via != "sent" || got.From != "t1" || got.Correlation != "c" ||
-		got.WaitSeconds != 90 || got.ConfirmSeconds != 15 || !got.Midturn {
+		got.WaitSeconds != 90 || got.ConfirmSeconds != 15 || !got.Midturn || !got.Resend {
 		t.Fatalf("got %+v", got)
 	}
 }

@@ -105,6 +105,9 @@ type SendRequest struct {
 	// Midturn is ops.SendRequest.Midturn. A gateway that predates it
 	// refuses the request as having an unknown field.
 	Midturn bool `json:"midturn,omitempty"`
+	// Resend is ops.SendRequest.Resend. An older gateway refuses it the same
+	// way, so it never falls back to pasting.
+	Resend bool `json:"resend,omitempty"`
 }
 
 type SendResponse = ops.SendResult
