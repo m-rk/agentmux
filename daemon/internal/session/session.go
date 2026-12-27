@@ -135,6 +135,7 @@ func Run(name string) error {
 	case "zero", "opencode", "kilo":
 		runErr = RunAgentmux(name)
 	case "amp":
+		checkAmpInstall(name)
 		runErr = RunAmp(name)
 	case "codex":
 		runErr = RunCodex(name)

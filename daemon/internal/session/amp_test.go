@@ -96,6 +96,7 @@ func TestRunAmpLaunchesTheDocumentedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	withAmpVersion(t, "0.0.2-gnew", nil)
 	var calls [][]string
 	prevWithPath := withPath
 	withPath = func(name string, args ...string) *exec.Cmd {
@@ -129,6 +130,7 @@ func TestRunAmpLaunchesTheDocumentedCommand(t *testing.T) {
 	}
 	want := []string{
 		"-L", "agentmux-probe", "new-session", "-d", "-s", "probe", "-c", workdir,
+		"-e", "AMP_SKIP_UPDATE_CHECK=1", "-e", "AGENTMUX_AMP_VERSION=0.0.2-gnew",
 		"amp", "--no-tui", "--runner-id", "probe", "--remote-control-terminal",
 		"-m", "high",
 	}
@@ -185,6 +187,7 @@ func TestRunAmpLaunchesMultiDirFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	withAmpVersion(t, "0.0.2-gnew", nil)
 	var calls [][]string
 	prevWithPath := withPath
 	withPath = func(name string, args ...string) *exec.Cmd {
@@ -218,6 +221,7 @@ func TestRunAmpLaunchesMultiDirFlags(t *testing.T) {
 	}
 	want := []string{
 		"-L", "agentmux-probe", "new-session", "-d", "-s", "probe", "-c", workdir,
+		"-e", "AMP_SKIP_UPDATE_CHECK=1", "-e", "AGENTMUX_AMP_VERSION=0.0.2-gnew",
 		"amp", "--no-tui", "--runner-id", "probe",
 		"--discover-dirs", "--dir", "/srv/hostel", "--dir", "/srv/extra",
 		"--remote-control-terminal",

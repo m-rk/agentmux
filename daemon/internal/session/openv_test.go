@@ -58,6 +58,7 @@ func writeAmpRegistry(t *testing.T, dir, workdir string) {
 // fakeTmux records tmux calls and reports the session as not yet running.
 func fakeTmux(t *testing.T) *[][]string {
 	t.Helper()
+	withAmpVersion(t, "0.0.2-gnew", nil)
 	var calls [][]string
 	prev := withPath
 	withPath = func(name string, args ...string) *exec.Cmd {
@@ -107,6 +108,7 @@ func TestRunAmpWithoutEnvFileIsUnchanged(t *testing.T) {
 	}
 	want := []string{
 		"-L", "agentmux-probe", "new-session", "-d", "-s", "probe", "-c", workdir,
+		"-e", "AMP_SKIP_UPDATE_CHECK=1", "-e", "AGENTMUX_AMP_VERSION=0.0.2-gnew",
 		"amp", "--no-tui", "--runner-id", "probe", "--remote-control-terminal",
 		"-m", "high",
 	}

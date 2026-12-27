@@ -104,3 +104,40 @@ func TestUpdateAmpStillRunsAmpUpdatePorcelain(t *testing.T) {
 		t.Errorf("updateAmp ran %s %v, want amp update --porcelain", gotName, gotArgs)
 	}
 }
+
+// Instances share one install, so only the first one's `amp update` changes
+// it. The rest say "no update needed" but are still running the old version,
+// and with amp's own updater off nothing else would move them (AMUX-189).
+func TestUpdateAmpRestartsSessionsLeftOnTheOldVersion(t *testing.T) {
+	envDir := withEnvDir(t)
+	withFakeUserLookup(t)
+	running := map[string]string{"stale": "0.0.1-gold", "current": "0.0.2-gnew"}
+	for name := range running {
+		if err := os.WriteFile(filepath.Join(envDir, name+".env"), []byte("AGENTMUX_INSTANCE_NAME="+name+"\nAGENTMUX_AGENT=amp\nAGENTMUX_RUN_USER=someuser\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevRunAs, prevRestart := runAs, restartAmpUnit
+	t.Cleanup(func() { runAs, restartAmpUnit = prevRunAs, prevRestart })
+	runAs = func(runUser, name string, args ...string) *exec.Cmd {
+		switch {
+		case name == "amp" && args[0] == "update":
+			return exec.Command("echo", "no update needed")
+		case name == "amp":
+			return exec.Command("echo", "0.0.2-gnew (released 1h ago)")
+		case name == "tmux" && args[2] == "show-environment":
+			return exec.Command("echo", ampVersionEnv+"="+running[args[4]])
+		}
+		return exec.Command("true")
+	}
+	var restarted []string
+	restartAmpUnit = func(unit string) error { restarted = append(restarted, unit); return nil }
+	for _, name := range []string{"stale", "current"} {
+		if err := updateAmp(name); err != nil {
+			t.Fatalf("updateAmp(%s): %v", name, err)
+		}
+	}
+	if len(restarted) != 1 || restarted[0] != "agentmux-stale.service" {
+		t.Errorf("restarted %v, want only agentmux-stale.service", restarted)
+	}
+}

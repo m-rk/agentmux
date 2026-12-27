@@ -196,7 +196,7 @@ func ampRunCommandFor(ctx context.Context, instance, envFile string, argv []stri
 		}
 		cmd = runas.CurrentUserCommandContext(ctx, "op",
 			opRunArgs(envFile, append([]string{"amp"}, argv...))...)
-		cmd.Env = append(cmd.Env, opTokenEnv+"="+tok)
+		cmd.Env = append(cmd.Env, opTokenEnv+"="+tok, runas.AmpUpdaterOff)
 	}
 	cmd.Env = append(cmd.Env, AmpRunEnv(instance)...)
 	return cmd, nil

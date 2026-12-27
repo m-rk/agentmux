@@ -5,6 +5,9 @@ import (
 	"os/exec"
 )
 
+// restartAmpUnit is replaceable in tests.
+var restartAmpUnit = func(unit string) error { return exec.Command("systemctl", "restart", unit).Run() }
+
 // updateAmp runs as root (it needs to call systemctl), dropping to the
 // instance's run user via runas for the amp calls themselves — the same
 // split updateAgentmux and updateClaudeCode use.
@@ -74,7 +77,7 @@ func updateAmp(name string) error {
 		// as "no change" (see ampUpdateChanged) and logged so a wording
 		// change in amp's porcelain output is visible in the journal rather
 		// than silently disabling update-triggered restarts forever.
-		fmt.Printf("warning: %s: could not recognize `amp update --porcelain` output; assuming no version change\n", name)
+		fmt.Printf("warning: %s: could not recognize `amp update --porcelain` output; going by the installed version alone\n", name)
 	}
 
 	after, versionErr := runAs(runUser, "amp", "--version").CombinedOutput()
@@ -85,10 +88,12 @@ func updateAmp(name string) error {
 		fmt.Printf("%s: amp updated to %s\n", name, ampVersionID(string(after)))
 	}
 
-	if !changed && hasSessionAs(runUser, socket, session) {
-		return nil // no version change, session already running
+	tmux := func(args ...string) *exec.Cmd { return runAs(runUser, "tmux", args...) }
+	if hasSessionAs(runUser, socket, session) &&
+		!ampNeedsRestart(changed, ampVersionID(string(after)), sessionAmpVersion(tmux, socket, session)) {
+		return nil // already running the installed version
 	}
-	if err := exec.Command("systemctl", "restart", serviceName).Run(); err != nil {
+	if err := restartAmpUnit(serviceName); err != nil {
 		return fmt.Errorf("restarting %s: %w", serviceName, err)
 	}
 	return nil

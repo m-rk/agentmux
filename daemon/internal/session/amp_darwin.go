@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"os"
+	"os/exec"
 )
 
 // updateAmp runs as the instance's own user already (macOS LaunchAgents are
@@ -41,7 +42,7 @@ func updateAmp(name string) error {
 		return fmt.Errorf("amp update failed, leaving existing session running untouched: %w: %s", err, out)
 	}
 	if !recognized {
-		fmt.Printf("warning: %s: could not recognize `amp update --porcelain` output; assuming no version change\n", name)
+		fmt.Printf("warning: %s: could not recognize `amp update --porcelain` output; going by the installed version alone\n", name)
 	}
 
 	after, versionErr := withPath("amp", "--version").CombinedOutput()
@@ -52,8 +53,10 @@ func updateAmp(name string) error {
 		fmt.Printf("%s: amp updated to %s\n", name, ampVersionID(string(after)))
 	}
 
-	if !changed && hasSession(socket, session) {
-		return nil // no version change, session already running
+	tmux := func(args ...string) *exec.Cmd { return withPath("tmux", args...) }
+	if hasSession(socket, session) &&
+		!ampNeedsRestart(changed, ampVersionID(string(after)), sessionAmpVersion(tmux, socket, session)) {
+		return nil // already running the installed version
 	}
 	if err := StopAmp(name); err != nil {
 		return fmt.Errorf("stopping %s before restart: %w", name, err)

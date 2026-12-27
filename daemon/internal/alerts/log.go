@@ -19,12 +19,25 @@ type Log struct {
 // LogFor returns the log kept in home. Only that user may write to it: a
 // root process must not follow paths the user controls.
 func LogFor(home string) *Log {
-	return &Log{dir: filepath.Join(home, ".local", "state", "agentmux"), now: time.Now}
+	return LogAt(home, time.Now)
+}
+
+// LogAt is LogFor with its own clock, for tests.
+func LogAt(home string, now func() time.Time) *Log {
+	return &Log{dir: filepath.Join(home, ".local", "state", "agentmux"), now: now}
 }
 
 type logState struct {
 	LastSent map[string]time.Time  `json:"last_sent,omitempty"`
 	Logins   map[string]loginState `json:"logins,omitempty"`
+	Tools    map[string]toolState  `json:"tools,omitempty"`
+}
+
+// toolState is what checks of a program all sessions share have found.
+type toolState struct {
+	Checked     time.Time `json:"checked,omitzero"`
+	BrokenSince time.Time `json:"broken_since,omitzero"`
+	Told        time.Time `json:"told,omitzero"`
 }
 
 // loginState is what has been said about one session's login.
@@ -108,6 +121,63 @@ func (l *Log) update(fn func(*logState) bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), l.path())
+}
+
+func (l *Log) updateTool(tool string, fn func(*toolState)) error {
+	return l.update(func(s *logState) bool {
+		if s.Tools == nil {
+			s.Tools = map[string]toolState{}
+		}
+		t := s.Tools[tool]
+		fn(&t)
+		s.Tools[tool] = t
+		return true
+	})
+}
+
+// ToolCheckDue reports whether nobody has checked tool in the last every,
+// and if so marks it checked now, so many sessions share one check. If the
+// log can't be used the answer is yes.
+func (l *Log) ToolCheckDue(tool string, every time.Duration) bool {
+	due := true
+	_ = l.updateTool(tool, func(t *toolState) {
+		now := l.now().UTC()
+		age := now.Sub(t.Checked)
+		if due = age >= every || age < 0; due {
+			t.Checked = now
+		}
+	})
+	return due
+}
+
+// ToolBroken records that tool doesn't work, and reports whether to say so:
+// once, when it has been broken for at least after. If the log can't be used
+// the answer is no, since nothing would stop the next check saying it again.
+func (l *Log) ToolBroken(tool string, after time.Duration) (bool, error) {
+	news := false
+	err := l.updateTool(tool, func(t *toolState) {
+		now := l.now().UTC()
+		if t.BrokenSince.IsZero() {
+			t.BrokenSince = now
+		}
+		if t.Told.IsZero() && now.Sub(t.BrokenSince) >= after {
+			t.Told, news = now, true
+		}
+	})
+	return news && err == nil, err
+}
+
+// ToolUntold undoes ToolBroken's yes when the message wasn't sent.
+func (l *Log) ToolUntold(tool string) error {
+	return l.updateTool(tool, func(t *toolState) { t.Told = time.Time{} })
+}
+
+// ToolWorks ends an outage, so the next one is reported again.
+func (l *Log) ToolWorks(tool string) error {
+	if s, err := l.read(); err == nil && s.Tools[tool].BrokenSince.IsZero() {
+		return nil
+	}
+	return l.updateTool(tool, func(t *toolState) { t.BrokenSince, t.Told = time.Time{}, time.Time{} })
 }
 
 // Sent records that a message of kind was sent now.

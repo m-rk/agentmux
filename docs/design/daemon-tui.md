@@ -250,6 +250,32 @@ is then the only thing that updates, one instance at a time under the npm
 lock. Nothing is stored for this, so an instance made earlier picks it up at
 its next nightly restart, and no running session needs restarting early.
 
+### Only the nightly update updates Amp
+
+Amp instances share an install in the same way, and a headless runner
+checks for a new version about once an hour and installs it. Two runners
+doing that in the same moment have left no `amp` at all. So every amp
+instance's pane, and every other `amp` agentmux starts, gets
+`AMP_SKIP_UPDATE_CHECK=1`, which Amp documents as turning off all update
+checks. `amp update` still works with it set, and the nightly update runs
+that under the npm lock.
+
+A runner with its updater on also relaunches itself when another process
+has updated the install. With it off, that is the nightly update's job:
+each session records the version it started on in its tmux environment
+(`AGENTMUX_AMP_VERSION`), and the update restarts any session whose version
+isn't the installed one. A session started before this existed has no record
+and is restarted by the next nightly update.
+
+An instance created with `-amp-update off` has no nightly update and keeps
+Amp's own updater. It can still collide with another updater, so don't mix
+the two kinds under one user.
+
+The five-minute tick of a user's amp instances also checks, once between
+them, that `amp --version` works. If it fails on two checks in a row, one
+`amp_broken` [alert](../alerts.md) is sent for that outage. A host with no
+amp instance has no such check.
+
 ### Compact-before-resume on every nightly update
 
 Claude Code has no documented flag/setting to suppress its own "this

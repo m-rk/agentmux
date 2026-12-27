@@ -28,6 +28,7 @@ const (
 	DiedMidTurn    = "died_mid_turn"
 	Resolved       = "resolved"
 	WorkspaceTrust = "workspace_trust"
+	AmpBroken      = "amp_broken"
 	Doctor         = "doctor"
 	PaseoFailed    = "paseo_failed"
 	PaseoUpdated   = "paseo_updated"
@@ -52,6 +53,7 @@ var Kinds = []Kind{
 	{Name: DiedMidTurn, About: "a session ended mid-turn"},
 	{Name: Resolved, About: "follow-up when one of the above clears"},
 	{Name: WorkspaceTrust, About: "Claude Code is stuck on its folder trust prompt"},
+	{Name: AmpBroken, About: "Amp is missing or can't run", HostWide: true},
 	{Name: Doctor, About: "the daily doctor found a new problem, or a fix failed", HostWide: true},
 	{Name: PaseoFailed, About: "a Paseo update failed or was rolled back", HostWide: true},
 	{Name: PaseoUpdated, About: "a Paseo update worked", HostWide: true, DefaultOff: true},

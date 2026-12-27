@@ -384,6 +384,9 @@ func TestAmpOpAuthCmdEnvFileProbe(t *testing.T) {
 	if !slices.Contains(cmd.Env, "OP_SERVICE_ACCOUNT_TOKEN=fake-token") {
 		t.Errorf("probe env is missing the service account token; env = %v", cmd.Env)
 	}
+	if !slices.Contains(cmd.Env, "AMP_SKIP_UPDATE_CHECK=1") {
+		t.Error("probe leaves amp's own updater on")
+	}
 	for _, arg := range cmd.Args {
 		if strings.Contains(arg, "fake-token") {
 			t.Errorf("probe argv leaks the token: %v", cmd.Args)

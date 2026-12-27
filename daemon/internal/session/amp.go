@@ -1,15 +1,20 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/alerts"
 	"github.com/m-rk/agentmux/daemon/internal/ampconfig"
 	"github.com/m-rk/agentmux/daemon/internal/liveguard"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
 // ampLoginPromptMarkers are literal lines the Amp CLI prints when it has no
@@ -197,6 +202,7 @@ func RunAmp(name string) error {
 		agentCmd = []string{self, "session", "exec", "--instance", name}
 	}
 	tmuxArgs := append([]string{"-L", socket, "new-session", "-d", "-s", session, "-c", workdir}, taskAmpStubArgs(name, fields)...)
+	tmuxArgs = append(tmuxArgs, ampUpdaterArgs(fields)...)
 	tmuxArgs = append(tmuxArgs, agentCmd...)
 	if out, err := withPath("tmux", tmuxArgs...).CombinedOutput(); err != nil {
 		return fmt.Errorf("starting tmux session %s: %w: %s", session, err, out)
@@ -405,6 +411,137 @@ func StopAmp(name string) error {
 	}
 	time.Sleep(stopSessionGrace)
 	return nil
+}
+
+// ampVersionEnv is set in a session's tmux environment to the amp version it
+// started on, for the nightly update to compare (see ampNeedsRestart).
+const ampVersionEnv = "AGENTMUX_AMP_VERSION"
+
+// ampUpdaterArgs is the tmux new-session -e pairs that turn off amp's own
+// updater in an instance's pane (see runas.AmpUpdaterOff), leaving the
+// nightly update as the one path that updates, and record the version for
+// it. An instance created with -amp-update off has no nightly update and
+// updates itself by choice, so it gets neither.
+func ampUpdaterArgs(fields map[string]string) []string {
+	if fields["AGENTMUX_AMP_UPDATE"] == "off" {
+		return nil
+	}
+	args := []string{"-e", runas.AmpUpdaterOff}
+	if v, err := installedAmpVersion(); err == nil && v != "" {
+		args = append(args, "-e", ampVersionEnv+"="+v)
+	}
+	return args
+}
+
+// ampVersionTimeout bounds `amp --version`, which takes about a second.
+const ampVersionTimeout = 20 * time.Second
+
+// errAmpVersionTimeout is `amp --version` running out of time, which a busy
+// host can cause as well as a broken amp.
+var errAmpVersionTimeout = errors.New("amp --version timed out")
+
+// installedAmpVersion runs the installed amp and returns its version. Its
+// error says why amp can't run. Replaceable in tests.
+var installedAmpVersion = func() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ampVersionTimeout)
+	defer cancel()
+	out, err := runas.CurrentUserCommandContext(ctx, "amp", "--version").CombinedOutput()
+	switch {
+	case ctx.Err() != nil:
+		return "", errAmpVersionTimeout
+	case errors.Is(err, exec.ErrNotFound):
+		return "", errors.New("it isn't installed, or its files are gone")
+	case err != nil:
+		if line := strings.TrimSpace(tailLine(string(out))); line != "" {
+			return "", fmt.Errorf("%w: %s", err, line)
+		}
+		return "", err
+	}
+	return ampVersionID(string(out)), nil
+}
+
+// tailLine is the last non-blank line of out, cut to a length that suits an
+// alert.
+func tailLine(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	line := []rune(strings.TrimSpace(lines[len(lines)-1]))
+	if len(line) > 200 {
+		line = append(line[:200], '…')
+	}
+	return string(line)
+}
+
+// sessionAmpVersion is the version recorded when the session started, or ""
+// for one started without it.
+func sessionAmpVersion(tmux func(args ...string) *exec.Cmd, socket, session string) string {
+	out, err := tmux("-L", socket, "show-environment", "-t", session, ampVersionEnv).Output()
+	if err != nil {
+		return ""
+	}
+	v, ok := strings.CutPrefix(strings.TrimSpace(string(out)), ampVersionEnv+"=")
+	if !ok {
+		return ""
+	}
+	return v
+}
+
+// ampNeedsRestart decides whether the nightly update restarts a running
+// session. changed alone isn't enough: instances share one install, so only
+// the first one's `amp update` changes anything, and the rest would stay on
+// the old version now that a runner no longer relaunches itself into a new
+// one. A session with no recorded version started with amp's own updater
+// on, so it is restarted too. An unreadable installed version restarts
+// nothing.
+func ampNeedsRestart(changed bool, installed, running string) bool {
+	return changed || (installed != "" && running != installed)
+}
+
+const (
+	// ampCheckEvery is how often one user's instances, which each tick every
+	// five minutes, check amp between them.
+	ampCheckEvery = 4 * time.Minute
+	// ampBrokenFor is how long amp must stay broken before it is reported,
+	// so a check that lands in the middle of an update says nothing.
+	ampBrokenFor = 3 * time.Minute
+)
+
+// checkAmpInstall alerts, once per outage, when amp is missing or can't run.
+// Sessions already open keep working without it, so nothing else notices
+// until one has to start (AMUX-189). It never fails the tick.
+func checkAmpInstall(name string) {
+	checkAmpInstallWith(name, alerts.LogFor(runas.CurrentUserHome()), alerts.Sender{Home: runas.CurrentUserHome(), Logf: logAlert(name)}.Send)
+}
+
+func checkAmpInstallWith(name string, state *alerts.Log, send func(kind, instance, message string) (alerts.Outcome, error)) {
+	if !state.ToolCheckDue("amp", ampCheckEvery) {
+		return
+	}
+	warn := func(what string, err error) {
+		if err != nil {
+			fmt.Printf("warning: %s: %s: %v\n", name, what, err)
+		}
+	}
+	_, problem := installedAmpVersion()
+	if errors.Is(problem, errAmpVersionTimeout) {
+		warn("checking amp", problem)
+		return
+	}
+	if problem == nil {
+		warn("alert log", state.ToolWorks("amp"))
+		return
+	}
+	warn("amp can't run", problem)
+	news, err := state.ToolBroken("amp", ampBrokenFor)
+	warn("alert log", err)
+	if !news {
+		return
+	}
+	host, _ := os.Hostname()
+	outcome, err := send(alerts.AmpBroken, "", fmt.Sprintf("🔴 %s: Amp can't run: %v. Open Amp sessions keep going, but no new one can start until Amp is reinstalled.", host, problem))
+	warn("sending the amp alert", err)
+	if outcome != alerts.Sent {
+		warn("alert log", state.ToolUntold("amp"))
+	}
 }
 
 // UpdateAmp is `agentmux session update --instance NAME` for amp: updates

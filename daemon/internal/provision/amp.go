@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
 const defaultAmpInstance = "amp"
@@ -127,7 +129,7 @@ func ampOpAuthCmd(home, name string, buildCmd func(name string, args ...string) 
 		return nil, fmt.Errorf("1Password service account token %s is missing or empty; needed by %s", tokPath, envFile)
 	}
 	cmd := buildCmd("op", "run", "--env-file="+envFile, "--", "/usr/bin/env", "-u", "OP_SERVICE_ACCOUNT_TOKEN", "amp", "usage")
-	cmd.Env = append(cmd.Environ(), "OP_SERVICE_ACCOUNT_TOKEN="+strings.TrimSpace(string(tok)))
+	cmd.Env = append(cmd.Environ(), "OP_SERVICE_ACCOUNT_TOKEN="+strings.TrimSpace(string(tok)), runas.AmpUpdaterOff)
 	return cmd, nil
 }
 

@@ -19,6 +19,7 @@ agentmux notify list -json
 | `died_mid_turn` | a session ended mid-turn | yes |
 | `resolved` | one of the above clears (not for `awaiting_user` or `usage_limit`) | yes |
 | `workspace_trust` | Claude Code is stuck on its folder trust prompt | yes |
+| `amp_broken` | Amp is missing or can't run, on two checks in a row; once per outage | no |
 | `doctor` | the [daily doctor](doctor.md) finds a new problem, or a repair fails | no |
 | `paseo_failed` | a [Paseo update](paseo-update.md) fails or is rolled back | no |
 | `paseo_updated` | a Paseo update works (**off by default**) | no |

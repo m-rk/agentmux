@@ -3,10 +3,13 @@ package catalogue
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/runas"
 )
 
 // Amp can draw on a ChatGPT subscription. `amp config model-providers list`
@@ -58,7 +61,9 @@ func ChatGPTSubscription(output string) (bool, error) {
 func AmpChatGPTSubscription(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "amp", "config", "model-providers", "list").Output()
+	cmd := exec.CommandContext(ctx, "amp", "config", "model-providers", "list")
+	cmd.Env = append(os.Environ(), runas.AmpUpdaterOff)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", errors.New("amp model-providers list failed")
 	}

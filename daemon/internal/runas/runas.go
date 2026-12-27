@@ -88,7 +88,7 @@ func command(ctx context.Context, runUser, name string, args ...string) *exec.Cm
 	if credential != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
-	cmd.Env = withClaudeUpdaterOff(resolved, append(os.Environ(), "HOME="+u.HomeDir, "PATH="+path))
+	cmd.Env = withUpdaterOff(resolved, append(os.Environ(), "HOME="+u.HomeDir, "PATH="+path))
 	return cmd
 }
 
@@ -101,13 +101,26 @@ func command(ctx context.Context, runUser, name string, args ...string) *exec.Cm
 // leaves a manual `claude update`, which that path runs, working.
 const claudeUpdaterOff = "DISABLE_AUTOUPDATER=1"
 
-// withClaudeUpdaterOff adds claudeUpdaterOff to env, last so an inherited
-// value can't win, when bin is claude; other binaries are left as they are.
-func withClaudeUpdaterOff(bin string, env []string) []string {
-	if filepath.Base(bin) != "claude" {
-		return env
+// AmpUpdaterOff does the same for amp, whose instances share an install
+// too: two runners that updated themselves at once each removed the other's
+// files and left no amp at all (AMUX-189). Amp's docs say the variable turns
+// off all update checks, over any amp.updates.mode setting. Confirmed
+// against 0.0.1798300840-g386bcd: a headless runner with it set never
+// updates itself, and `amp update` still works.
+const AmpUpdaterOff = "AMP_SKIP_UPDATE_CHECK=1"
+
+var updaterOff = map[string]string{
+	"claude": claudeUpdaterOff,
+	"amp":    AmpUpdaterOff,
+}
+
+// withUpdaterOff adds bin's updater-off variable to env, last so an
+// inherited value can't win; binaries without one are left as they are.
+func withUpdaterOff(bin string, env []string) []string {
+	if kv, ok := updaterOff[filepath.Base(bin)]; ok {
+		return append(env, kv)
 	}
-	return append(env, claudeUpdaterOff)
+	return env
 }
 
 // credentialFor returns nil when the process already runs as u. Reapplying a
@@ -185,7 +198,7 @@ func currentUserCommand(ctx context.Context, name string, args ...string) *exec.
 	}
 
 	cmd := execCommand(ctx, resolved, args...)
-	cmd.Env = withClaudeUpdaterOff(resolved, append(os.Environ(), "HOME="+home, "PATH="+path))
+	cmd.Env = withUpdaterOff(resolved, append(os.Environ(), "HOME="+home, "PATH="+path))
 	return cmd
 }
 
