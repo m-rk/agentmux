@@ -156,6 +156,11 @@ func Run(name string) error {
 			log.Printf("agentmux collaboration warning for %s: %v", name, err)
 		}
 	}
+	// Live Amp turns are recorded here, as are runs whose usage couldn't be
+	// read when they ended, well inside the tick's 90-second deadline.
+	if agent == "amp" && wasRunning && time.Since(started) < 20*time.Second {
+		tickAmpUsage()
+	}
 	return nil
 }
 

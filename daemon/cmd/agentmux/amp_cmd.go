@@ -8,15 +8,16 @@ import (
 	"os"
 	"os/user"
 
+	"github.com/m-rk/agentmux/daemon/internal/ampplugin"
 	"github.com/m-rk/agentmux/daemon/internal/ampsweep"
 	"github.com/m-rk/agentmux/daemon/internal/discovery"
 	"github.com/m-rk/agentmux/daemon/internal/runas"
 	"github.com/m-rk/agentmux/daemon/internal/session"
 )
 
-// runAmpCmd is `agentmux amp`: amp-account housekeeping on this host.
-// Today that is only `sweep` (see runAmpSweep); the group exists so
-// later amp-account commands have a home that is not the top level.
+// runAmpCmd is `agentmux amp`: amp housekeeping on this host, `sweep` for the
+// account's threads (see runAmpSweep) and `plugin` for agentmux's Amp plugin
+// (see runAmpPlugin).
 func runAmpCmd(args []string) {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, ampUsage)
@@ -25,6 +26,8 @@ func runAmpCmd(args []string) {
 	switch args[0] {
 	case "sweep":
 		runAmpSweep(args[1:])
+	case "plugin":
+		runAmpPlugin(args[1:])
 	default:
 		fmt.Fprintln(os.Stderr, ampUsage)
 		os.Exit(2)
@@ -32,7 +35,44 @@ func runAmpCmd(args []string) {
 }
 
 const ampUsage = `usage:
-  agentmux amp sweep [-json] [-dry-run] [-run-user USER]`
+  agentmux amp sweep [-json] [-dry-run] [-run-user USER]
+  agentmux amp plugin status|install|remove`
+
+// runAmpPlugin is `agentmux amp plugin`: agentmux's turn-usage plugin in the
+// current user's Amp plugin folder (see package ampplugin). Nothing installs
+// it by itself, since every Amp session of the user loads it.
+func runAmpPlugin(args []string) {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, ampUsage)
+		os.Exit(2)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Fatalf("amp plugin: %v", err)
+	}
+	path := ampplugin.Path(home, os.Getenv("XDG_CONFIG_HOME"))
+	switch args[0] {
+	case "status":
+	case "install":
+		err = ampplugin.Install(path)
+	case "remove":
+		err = ampplugin.Remove(path)
+	default:
+		fmt.Fprintln(os.Stderr, ampUsage)
+		os.Exit(2)
+	}
+	if err != nil {
+		log.Fatalf("amp plugin: %v", err)
+	}
+	state, err := ampplugin.Check(path)
+	if err != nil {
+		log.Fatalf("amp plugin: %v", err)
+	}
+	fmt.Printf("%s: %s\n", path, state)
+	if args[0] != "status" {
+		fmt.Println("Amp sessions already open keep what they loaded until they restart.")
+	}
+}
 
 // runAmpSweep is `agentmux amp sweep`: archive this host's amp account
 // junk threads that belong to no task instance (see the ampsweep

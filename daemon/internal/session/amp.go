@@ -203,6 +203,7 @@ func RunAmp(name string) error {
 	}
 	tmuxArgs := append([]string{"-L", socket, "new-session", "-d", "-s", session, "-c", workdir}, taskAmpStubArgs(name, fields)...)
 	tmuxArgs = append(tmuxArgs, ampUpdaterArgs(fields)...)
+	tmuxArgs = append(tmuxArgs, "-e", ampTurnsEnv+"="+name)
 	tmuxArgs = append(tmuxArgs, agentCmd...)
 	if out, err := withPath("tmux", tmuxArgs...).CombinedOutput(); err != nil {
 		return fmt.Errorf("starting tmux session %s: %w: %s", session, err, out)

@@ -55,6 +55,7 @@ type Event struct {
 	Project  string    `json:"project,omitempty"`
 	Model    string    `json:"model,omitempty"`
 	Effort   string    `json:"effort,omitempty"`
+	Mode     string    `json:"mode,omitempty"` // Amp only, when it names no model
 	Session  string    `json:"session,omitempty"`
 	Tokens
 }

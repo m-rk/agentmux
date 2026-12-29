@@ -109,6 +109,7 @@ func TestRunAmpWithoutEnvFileIsUnchanged(t *testing.T) {
 	want := []string{
 		"-L", "agentmux-probe", "new-session", "-d", "-s", "probe", "-c", workdir,
 		"-e", "AMP_SKIP_UPDATE_CHECK=1", "-e", "AGENTMUX_AMP_VERSION=0.0.2-gnew",
+		"-e", "AGENTMUX_AMP_TURNS=probe",
 		"amp", "--no-tui", "--runner-id", "probe", "--remote-control-terminal",
 		"-m", "high",
 	}

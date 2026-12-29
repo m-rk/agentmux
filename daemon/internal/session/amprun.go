@@ -347,7 +347,13 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	// `$(pwd)` prefix, which would double the path and write the log
 	// somewhere waitAmpInit never looks. Positional order after -c's
 	// script is: $0=bin, $1=log, $2=workdir, $3...=agent args.
-	launch := "f=\"$1\"; d=\"$2\"; shift 2; cd \"$d\" || exit 1; exec 3>>\"$f\"; echo $$ > \"$f.pid\"; s=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.start\\\",\\\"at\\\":\\\"$s\\\",\\\"pid\\\":$$}\" >&3; \"$0\" \"$@\" >&3 2>&3 & pid=$!; wait $pid; code=$?; e=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.exit\\\",\\\"at\\\":\\\"$e\\\",\\\"code\\\":$code}\" >&3; [ $code -ne 0 ] && touch \"$f.done\"; rm -f \"$f.pid\"; exit 0"
+	// Last, and in the background so nothing ever waits for it, the
+	// completed-turn usage hook reads this run's thread id from fd 4 (a read
+	// handle that survives the log's rename) at $o, where the run's segment
+	// starts. The launcher exits at once: a launcher still alive would make
+	// the next send think this run holds the thread.
+	launch := "f=\"$1\"; d=\"$2\"; shift 2; cd \"$d\" || exit 1; exec 3>>\"$f\"; o=$(wc -c <\"$f\" | tr -d ' '); exec 4<\"$f\"; echo $$ > \"$f.pid\"; s=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.start\\\",\\\"at\\\":\\\"$s\\\",\\\"pid\\\":$$}\" >&3; \"$0\" \"$@\" >&3 2>&3 4<&- & pid=$!; wait $pid; code=$?; e=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"{\\\"type\\\":\\\"agentmux.exit\\\",\\\"at\\\":\\\"$e\\\",\\\"code\\\":$code}\" >&3; [ $code -ne 0 ] && touch \"$f.done\"; rm -f \"$f.pid\"; " +
+		"[ -n \"$AGENTMUX_USAGE_HOOK\" ] && \"$AGENTMUX_USAGE_HOOK\" usage-hook amp --instance \"$AGENTMUX_INSTANCE_NAME\" --offset \"$o\" --since \"$s\" <&4 >/dev/null 2>&1 3>&- 4<&- & exit 0"
 	midArgs := append([]string{"-c", launch, bin, logPath, workdir}, rest...)
 	mid := runas.CurrentUserCommandContext(ctx, "sh", midArgs...)
 	// Inherit the resolved spawn environment (notably OP_SERVICE_ACCOUNT_TOKEN
@@ -355,6 +361,9 @@ func startAmpProcessDetached(ctx context.Context, instance, envFile string, argv
 	// middle child is plain sh, so without this the grandchild would lose
 	// the `op` token and the instance's secret references.
 	mid.Env = cmd.Env
+	if hook := usageHookBinary(); hook != "" {
+		mid.Env = append(mid.Env, usageHookBinEnv+"="+hook)
+	}
 	// Empty stdin, like every other amp spawn here: with stdin open amp
 	// waits on it and fails.
 	mid.Stdin = strings.NewReader("")
