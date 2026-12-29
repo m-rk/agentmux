@@ -8,11 +8,11 @@ import (
 )
 
 const modelsConfig = `offerings:
-  - {id: big, runner: claude-code, model: claude-alpha-5-5, label: Alpha 5.5, fuel: claude, tier: hardest, hosts: [local]}
-  - {id: oc-own, runner: opencode, model: own/thing-2, label: Thing 2, fuel: provider, tier: easy, hosts: [local]}
-  - {id: oc-dupe, runner: opencode, model: subco/mdl-2, label: Mdl 2 by hand, fuel: provider, tier: easy, hosts: [local]}
-  - {id: oc-own-far, runner: opencode, model: own/thing-2, label: Thing 2, fuel: provider, tier: easy, hosts: [far]}
-  - {id: amp-mode, runner: amp, mode: some-mode, label: Mode, fuel: amp, tier: easy, hosts: [local]}
+  - {id: big, runner: claude-code, model: claude-alpha-5-5, label: Alpha 5.5, usage: claude, tier: hardest, hosts: [local]}
+  - {id: oc-own, runner: opencode, model: own/thing-2, label: Thing 2, usage: provider, tier: easy, hosts: [local]}
+  - {id: oc-dupe, runner: opencode, model: subco/mdl-2, label: Mdl 2 by hand, usage: provider, tier: easy, hosts: [local]}
+  - {id: oc-own-far, runner: opencode, model: own/thing-2, label: Thing 2, usage: provider, tier: easy, hosts: [far]}
+  - {id: amp-mode, runner: amp, mode: some-mode, label: Mode, usage: amp, tier: easy, hosts: [local]}
 providers:
   - {id: subco, label: Sub Co, billing: subscription, trains_on_prompts: ["*-free"], hosted_in: somewhere}
   - {id: payg, billing: per-use}
@@ -83,7 +83,7 @@ func TestBuildModelsProviderFirst(t *testing.T) {
 	if !m.Runners[0].Hosts[0].Available || m.Runners[1].Hosts[0].Reason != "amp is not installed" || m.Runners[0].Hosts[0].Label != "box1" {
 		t.Errorf("hosts: %+v / %+v", m.Runners[0].Hosts, m.Runners[1].Hosts)
 	}
-	if !m.Enabled || m.Fuel != "subco" || m.Billing != BillingSubscription || m.HostedIn != "somewhere" || m.Test != TestOK || m.Older {
+	if !m.Enabled || m.Usage != "subco" || m.Billing != BillingSubscription || m.HostedIn != "somewhere" || m.Test != TestOK || m.Older {
 		t.Errorf("mdl-2: %+v", m)
 	}
 	if o := findModel(cat, "subco/mdl-1"); o == nil || !o.Older || o.Test != TestFailed || o.TestReason != "no OK reply" || o.Label != "mdl-1" {
@@ -111,10 +111,10 @@ func TestBuildModelsProviderFirst(t *testing.T) {
 	}
 	// Hand-written offerings that name a model are models too, kept on
 	// and keeping their offering id; an Amp mode names no model.
-	if m := findModel(cat, "claude/claude-alpha-5-5"); m == nil || !m.Enabled || m.Fuel != "claude" || m.Billing != BillingSubscription || m.Runners[0].OfferingID != "big" || m.Tier != "hardest" {
+	if m := findModel(cat, "claude/claude-alpha-5-5"); m == nil || !m.Enabled || m.Usage != "claude" || m.Billing != BillingSubscription || m.Runners[0].OfferingID != "big" || m.Tier != "hardest" {
 		t.Errorf("claude offering: %+v", m)
 	}
-	if m := findModel(cat, "own/thing-2"); m == nil || !m.Enabled || m.Fuel != "own" || m.Runners[0].Launch.Model != "own/thing-2" ||
+	if m := findModel(cat, "own/thing-2"); m == nil || !m.Enabled || m.Usage != "own" || m.Runners[0].Launch.Model != "own/thing-2" ||
 		len(m.Runners) != 1 || len(m.Runners[0].Hosts) != 2 || m.Runners[0].Hosts[1].Host != "far" || m.Runners[0].OfferingID != "oc-own" {
 		t.Errorf("opencode offering: %+v", m)
 	}

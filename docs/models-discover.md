@@ -33,7 +33,7 @@ Listings run no model.
 ## What it proposes
 
 - **add**: a new model whose test answered OK, as a complete entry. It copies
-  tier, hosts, fuel, family, efforts and speeds from the newest entry of the
+  tier, hosts, usage, family, efforts and speeds from the newest entry of the
   same model line (same runner and model id without its version), with
   efforts and speeds narrowed to what the provider supports. With no entry of
   that line it copies from another entry of the runner and lists the copied

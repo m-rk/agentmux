@@ -135,22 +135,22 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// readFuel fills in what this host can say about a fuel tank. Only the
-// ChatGPT tank has a live source (Amp's providers list); a failure is
-// reported on the tank, never hidden, and nothing from the output is kept.
-func readFuel(ctx context.Context, cat *catalogue.Catalogue, ampPresent bool, read func(context.Context) (string, error)) {
+// readUsagePools fills in what this host can say about a usage pool. Only the
+// ChatGPT pool has a live source (Amp's providers list); a failure is
+// reported on the pool, never hidden, and nothing from the output is kept.
+func readUsagePools(ctx context.Context, cat *catalogue.Catalogue, ampPresent bool, read func(context.Context) (string, error)) {
 	if !ampPresent {
 		return
 	}
-	for i := range cat.Fuel {
-		if cat.Fuel[i].Name != catalogue.FuelChatGPT {
+	for i := range cat.Usage {
+		if cat.Usage[i].Name != catalogue.UsageChatGPT {
 			continue
 		}
 		v, err := read(ctx)
 		if err != nil {
-			cat.Fuel[i].Subscription = "unreadable: " + err.Error()
+			cat.Usage[i].Subscription = "unreadable: " + err.Error()
 			continue
 		}
-		cat.Fuel[i].Subscription = v
+		cat.Usage[i].Subscription = v
 	}
 }

@@ -1,4 +1,4 @@
-// Package probe sends each model provider tank one tiny request ("reply
+// Package probe sends each model provider pool one tiny request ("reply
 // OK") through its runner's headless mode, on its cheapest model, and
 // keeps the result as catalogue.ProviderHealth. It never launches an
 // instance or touches a session: each try is one short-lived runner
@@ -31,7 +31,7 @@ var DefaultBackoff = []time.Duration{5 * time.Second, 15 * time.Second}
 // TryTimeout bounds one try.
 const TryTimeout = 90 * time.Second
 
-// Target is one provider tank and how to ask it.
+// Target is one provider pool and how to ask it.
 type Target struct {
 	Provider string `json:"provider"`
 	Label    string `json:"label"`
@@ -87,7 +87,7 @@ type Options struct {
 
 var tierRank = map[string]int{catalogue.TierEasy: 0, catalogue.TierHard: 1, catalogue.TierHardest: 2}
 
-// Targets lists the provider tanks the catalogue configures on host, each
+// Targets lists the provider pools the catalogue configures on host, each
 // on its cheapest entry: the lowest tier, then the first in the file.
 // Claude always asks Haiku and Codex its lowest effort.
 func Targets(cfg catalogue.Config, host string) []Target {
@@ -134,7 +134,7 @@ func Targets(cfg catalogue.Config, host string) []Target {
 	return out
 }
 
-// ProviderOf is the provider tank an offering draws on and its label, or
+// ProviderOf is the provider pool an offering draws on and its label, or
 // "" for an offering no probe covers.
 func ProviderOf(o catalogue.Offering) (provider, label string) {
 	switch o.Runner {
@@ -243,7 +243,7 @@ func Merge(prev []catalogue.ProviderHealth, host string, rows []catalogue.Provid
 }
 
 // Rows is the "providers" list of `models list -json`: one row for each
-// provider tank the catalogue configures on each host, from that host's
+// provider pool the catalogue configures on each host, from that host's
 // report. A host that could not be checked, or has not probed, still gets
 // its rows, as unknown with the reason.
 func Rows(cfg catalogue.Config, reports map[string]catalogue.HostReport, localName string) []catalogue.ProviderHealth {

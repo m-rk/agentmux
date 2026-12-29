@@ -177,7 +177,7 @@ func (c Config) Hosts() []string {
 //
 // tests are the last tiny run of each model, by model id; nil is none.
 func Build(c Config, reports map[string]HostReport, localName string, tests map[string]ModelTest) Catalogue {
-	cat := Catalogue{Version: FormatVersion, Fuel: c.Fuel, Offerings: make([]Offering, 0, len(c.Offerings))}
+	cat := Catalogue{Version: FormatVersion, Usage: c.Usage, Offerings: make([]Offering, 0, len(c.Offerings))}
 	cat.Models, cat.Providers = buildModels(c, reports, localName, tests)
 	if cat.Models == nil {
 		cat.Models = []Model{}

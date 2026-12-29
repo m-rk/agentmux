@@ -34,7 +34,7 @@ models:
   - {provider: payg, model: mdl-ok, runners: [{runner: amp, model: lab/mdl-ok}]}
   - {provider: payg, model: mdl-paid, runners: [{runner: amp, model: lab/mdl-paid}]}
 offerings:
-  - {id: hand, runner: claude-code, model: claude-hand-1, label: Hand, fuel: claude, tier: hard, hosts: [box-b]}
+  - {id: hand, runner: claude-code, model: claude-hand-1, label: Hand, usage: claude, tier: hard, hosts: [box-b]}
 `
 
 func TestOffered(t *testing.T) {

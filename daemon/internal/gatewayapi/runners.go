@@ -15,7 +15,7 @@ type RunnerStatus struct {
 }
 
 // RunnersRequest is the runners request. ProbeTargets are the provider
-// tanks the caller's catalogue names for this host; the host keeps them for
+// pools the caller's catalogue names for this host; the host keeps them for
 // its own hourly `models probe` (AMUX-145), since a host other than the hub
 // usually has no catalogue. An empty body is a request without targets, and
 // an older gateway ignores the body.

@@ -2,7 +2,7 @@
 
 `agentmux models list` says an offering is available when its runner and
 config are present. That does not mean the provider answers. `agentmux models
-probe` checks that directly. It sends each provider tank on this host one tiny
+probe` checks that directly. It sends each provider pool on this host one tiny
 request ("Reply with the single word OK.") on its cheapest model and records
 the result. Amp is the exception: it gets no request (see below).
 
@@ -12,10 +12,10 @@ agentmux models probe [-json] [-dry-run] [-host H] [-catalogue PATH]
 
 ## What is probed
 
-The probe reads the catalogue and makes one probe for each tank configured
+The probe reads the catalogue and makes one probe for each pool configured
 on this host (`local` or the host's own name):
 
-| Tank | Runner | Model |
+| Pool | Runner | Model |
 |---|---|---|
 | `claude` | claude-code | `haiku`, the CLI's alias for the current Haiku |
 | `chatgpt` | codex | the cheapest codex entry, at its lowest effort |
@@ -28,18 +28,18 @@ entry in the file breaks a tie.
 A host other than the hub usually has no catalogue: the catalogue is hub
 config. So the hub hands each host its targets. Every `runners` request the
 hub sends (from `models list` or from the hub's own hourly probe) carries
-`probe_targets`, the tanks the hub's catalogue names for that host. The host
+`probe_targets`, the pools the hub's catalogue names for that host. The host
 keeps them in `~/.local/state/agentmux/probe-targets.json`, next to its probe
 state, and probes them as well as any its own catalogue names; its own
-catalogue wins for a tank both name. Only targets with a known runner, the
-tank that runner and model imply, and plain model, effort and instance names
-are kept, at most 32, one per tank. An empty list never clears the saved one.
+catalogue wins for a pool both name. Only targets with a known runner, the
+pool that runner and model imply, and plain model, effort and instance names
+are kept, at most 32, one per pool. An empty list never clears the saved one.
 `-dry-run` prints the targets this host would probe and probes nothing; with
 `-json` it prints `{"targets": [...]}`, which the self-update smoke check
 reads. A host that has never been handed targets and has no catalogue prints "No
 providers configured for this host: the catalogue lists none and the hub has
 sent none." Before AMUX-145 such a host probed nothing, and the hub showed
-its tanks as "not probed yet" forever.
+its pools as "not probed yet" forever.
 
 ## How each probe runs
 
@@ -97,8 +97,8 @@ The results go to `~/.local/state/agentmux/provider-health.json`, one row per
 provider and host. `agentmux models list` reads them:
 
 - In the plain-text view, a `probe:` column on each catalogue line shows the
-  last probe of that entry's tank on that host.
-- `-json` returns them as `providers`, one row for each tank on each host in
+  last probe of that entry's pool on that host.
+- `-json` returns them as `providers`, one row for each pool on each host in
   the catalogue:
 
 ```json
@@ -127,7 +127,7 @@ provider and host. `agentmux models list` reads them:
 A remote host probes itself with its own timer. Its gateway returns its rows
 in the `runners` op reply (`probes`), so the hub needs only the `runners`
 grant it already uses for the catalogue. A gateway older than this feature
-returns no `probes`; the hub then shows that host's tanks as `unknown`, with
+returns no `probes`; the hub then shows that host's pools as `unknown`, with
 the error "host does not report probes yet".
 
 ## Usage
@@ -136,7 +136,7 @@ Every try that reports tokens appends one line to the usage file
 (`~/.agents/local/metrics/turn-completions.jsonl`, see
 [completed-turn-usage.md](completed-turn-usage.md)). The line has instance
 `models-probe`, the runner, the model and the effort, so probe cost shows up in
-fuel. Its `turn_id` is `probe:<provider>:<host>:<unix time>:<try>`.
+usage. Its `turn_id` is `probe:<provider>:<host>:<unix time>:<try>`.
 
 ## Timer
 

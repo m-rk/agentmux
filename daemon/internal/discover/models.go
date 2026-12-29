@@ -60,8 +60,8 @@ type found struct {
 // each bills. A connection type not here is an outside provider whose
 // billing nobody can say.
 var ampConnections = map[string]struct{ provider, billing string }{
-	"model_provider_claude_sub":   {catalogue.FuelClaude, catalogue.BillingSubscription},
-	"model_provider_chatgpt":      {catalogue.FuelChatGPT, catalogue.BillingSubscription},
+	"model_provider_claude_sub":   {catalogue.UsageClaude, catalogue.BillingSubscription},
+	"model_provider_chatgpt":      {catalogue.UsageChatGPT, catalogue.BillingSubscription},
 	"model_provider_opencode_go":  {"opencode-go", catalogue.BillingSubscription},
 	"model_provider_ollama_cloud": {"ollama-cloud", ""},
 	"model_provider_zai":          {"zai", ""},
@@ -86,9 +86,9 @@ type TestState struct {
 	// FirstPass is when each provider's first full pass on one runner
 	// finished, by "<provider> <runner>".
 	FirstPass map[string]string `json:"first_pass,omitempty"`
-	// OutOfFuel is the day (YYYY-MM-DD) a provider last answered out of
-	// fuel; it is not tested again that day.
-	OutOfFuel map[string]string `json:"out_of_fuel,omitempty"`
+	// OutOfUsage is the day (YYYY-MM-DD) a provider last answered out of
+	// usage; it is not tested again that day.
+	OutOfUsage map[string]string `json:"out_of_usage,omitempty"`
 	// SignIn is each refused sign-in the last search found, by
 	// "<provider> <runner>", in the runner's own words cleaned of anything
 	// private (AMUX-174), so a dry run can name it. A later pass there
@@ -108,6 +108,14 @@ func LoadTestState(path string) TestState {
 	var st TestState
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &st)
+		if st.OutOfUsage == nil {
+			// The name it was saved under before.
+			var old struct {
+				OutOfFuel map[string]string `json:"out_of_fuel"`
+			}
+			_ = json.Unmarshal(b, &old)
+			st.OutOfUsage = old.OutOfFuel
+		}
 	}
 	if st.Models == nil {
 		st.Models = map[string]catalogue.ModelTest{}
@@ -121,8 +129,8 @@ func LoadTestState(path string) TestState {
 	if st.FirstPass == nil {
 		st.FirstPass = map[string]string{}
 	}
-	if st.OutOfFuel == nil {
-		st.OutOfFuel = map[string]string{}
+	if st.OutOfUsage == nil {
+		st.OutOfUsage = map[string]string{}
 	}
 	if st.SignIn == nil {
 		st.SignIn = map[string]SignInFailure{}
@@ -155,7 +163,7 @@ type ModelEnv struct {
 	AmpCheck func(ctx context.Context, t probe.Target) (connection string, fail *probe.Failure)
 	// Pause spaces test runs out; nil is no pause.
 	Pause func(ctx context.Context)
-	// Health is the hourly probe's rows, to skip a provider out of fuel.
+	// Health is the hourly probe's rows, to skip a provider out of usage.
 	Health []catalogue.ProviderHealth
 }
 
@@ -173,7 +181,7 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 	if env.Installed(catalogue.RunnerCodex) {
 		f, ok := codexModels(ctx, env.Env, rep)
 		all = append(all, f...)
-		judged[catalogue.FuelChatGPT] = ok
+		judged[catalogue.UsageChatGPT] = ok
 	}
 	if env.Installed(catalogue.RunnerOpencode) {
 		f, provs := opencodeModels(ctx, env.Env, rep)
@@ -336,7 +344,7 @@ func testOf(f *probe.Failure, now string) catalogue.ModelTest {
 // (AMUX-175). Only subscription providers are tested: a per-use or
 // unknown one would be billed. A provider's first pass on a runner tests
 // every route there in one go; afterwards only new and failed ones,
-// DailyTests a day. A provider that answers out of fuel, or whose hourly
+// DailyTests a day. A provider that answers out of usage, or whose hourly
 // probe last did, is left for the day. A runner whose sign-in fails is
 // left for that provider until the next search, so one expired key costs
 // one test, not one per model. It returns, for each provider whose
@@ -358,8 +366,8 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 		if billing[p].billing != catalogue.BillingSubscription {
 			continue
 		}
-		if quotaDown[p] || st.OutOfFuel[p] == today {
-			rep.Errors = append(rep.Errors, p+": out of fuel; its models are tested another day")
+		if quotaDown[p] || st.OutOfUsage[p] == today {
+			rep.Errors = append(rep.Errors, p+": out of usage; its models are tested another day")
 			continue
 		}
 		budget := map[string]int{}
@@ -406,8 +414,8 @@ func testModels(ctx context.Context, env ModelEnv, merged []found, billing map[s
 				}
 				budget[r.Runner]++
 				if a.Err != nil && a.Err.Kind == catalogue.ErrKindQuota {
-					st.OutOfFuel[p] = today
-					rep.Errors = append(rep.Errors, p+": out of fuel during tests; the rest wait for another day")
+					st.OutOfUsage[p] = today
+					rep.Errors = append(rep.Errors, p+": out of usage during tests; the rest wait for another day")
 					for _, rr := range f.cfg.Runners {
 						unfinished[rr.Runner] = true
 					}
@@ -582,7 +590,7 @@ func providerBilling(cfg catalogue.Config, merged []found, signIns map[string]st
 			continue
 		}
 		switch {
-		case p == catalogue.FuelClaude || p == catalogue.FuelChatGPT:
+		case p == catalogue.UsageClaude || p == catalogue.UsageChatGPT:
 			out[p] = billingGuess{catalogue.BillingSubscription, "the runner's own subscription sign-in"}
 		case ampBilled[p] != "":
 			out[p] = billingGuess{ampBilled[p], "Amp connects it as a subscription"}
@@ -682,7 +690,7 @@ func claudeModels(ctx context.Context, env Env, cfg catalogue.Config, rep *Repor
 		if p.Kind != KindAdd || p.Offering == nil {
 			return
 		}
-		m := newModel(catalogue.FuelClaude, p.Model, catalogue.RunnerClaudeCode, p.Model)
+		m := newModel(catalogue.UsageClaude, p.Model, catalogue.RunnerClaudeCode, p.Model)
 		m.Label, m.Family, m.Efforts, m.Speeds, m.Tier = p.Offering.Label, p.Offering.Family, p.Offering.Efforts, p.Offering.Speeds, p.Offering.Tier
 		out = append(out, found{cfg: m, tested: true})
 	})
@@ -691,7 +699,7 @@ func claudeModels(ctx context.Context, env Env, cfg catalogue.Config, rep *Repor
 	// count as listed and gain any other runner.
 	for _, o := range cfg.Offerings {
 		if o.Runner == catalogue.RunnerClaudeCode && o.Unavailable == "" {
-			m := newModel(catalogue.FuelClaude, o.Model, o.Runner, o.Model)
+			m := newModel(catalogue.UsageClaude, o.Model, o.Runner, o.Model)
 			m.Label = o.Label
 			out = append(out, found{cfg: m})
 		}
@@ -715,7 +723,7 @@ func codexModels(ctx context.Context, env Env, rep *Report) ([]found, bool) {
 		if cm.Visibility != "list" {
 			continue
 		}
-		m := newModel(catalogue.FuelChatGPT, cm.Slug, catalogue.RunnerCodex, cm.Slug)
+		m := newModel(catalogue.UsageChatGPT, cm.Slug, catalogue.RunnerCodex, cm.Slug)
 		m.Label = cm.Display
 		for _, e := range cm.Efforts {
 			m.Efforts = append(m.Efforts, e.Effort)
@@ -1042,9 +1050,9 @@ func ampModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, others [
 func offeringModelID(o catalogue.Offering) (string, string) {
 	switch o.Runner {
 	case catalogue.RunnerClaudeCode:
-		return catalogue.FuelClaude, o.Model
+		return catalogue.UsageClaude, o.Model
 	case catalogue.RunnerCodex:
-		return catalogue.FuelChatGPT, o.Model
+		return catalogue.UsageChatGPT, o.Model
 	case catalogue.RunnerOpencode, catalogue.RunnerKilo:
 		if p, m, ok := strings.Cut(o.Model, "/"); ok {
 			return p, m

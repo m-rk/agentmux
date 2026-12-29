@@ -49,7 +49,7 @@ and installs atomically (temp file, then rename). See AMUX-29.
   daemon or gateway failure, or a failure shared by every template,
   rolls back. It then checks the scheduled jobs the new build runs: the
   installed gc job's own arguments with `-dry-run`, and `models probe
-  -dry-run`, which must find at least one provider tank to probe. A gc job
+  -dry-run`, which must find at least one provider pool to probe. A gc job
   that reaches another host's gateway and is refused, or a host whose probe
   has nothing to probe (no catalogue, and no targets from the hub yet), is
   a warning. Template and job failures are logged as warnings, each distinct

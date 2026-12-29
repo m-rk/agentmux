@@ -23,7 +23,7 @@ import (
 const modelsProbeUsage = "usage: agentmux models probe [-json] [-dry-run] [-host H] [-catalogue PATH]"
 
 // runModelsProbe is `agentmux models probe`: one tiny request to each
-// provider tank this host's catalogue lists (for amp, only `amp usage`), saved for `models list`. It
+// provider pool this host's catalogue lists (for amp, only `amp usage`), saved for `models list`. It
 // probes this host only; other hosts run their own and report through
 // their gateway.
 func runModelsProbe(args []string) {

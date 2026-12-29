@@ -24,7 +24,7 @@ offerings:
     family: claude-alpha
     efforts: [low, medium, high]
     speeds: [standard, fast]
-    fuel: claude
+    usage: claude
     tier: hardest
     hosts: [local, far]
   - id: codex-mdl-6-sun
@@ -33,21 +33,21 @@ offerings:
     label: Sun 6 # operator's own label
     family: mdl-6-sun
     efforts: [low, medium, high]
-    fuel: chatgpt
+    usage: chatgpt
     tier: hard
     hosts: [local]
   - id: codex-mdl-5-old
     runner: codex
     model: mdl-5-old
     label: Old 5
-    fuel: chatgpt
+    usage: chatgpt
     tier: easy
     hosts: [local]
   - id: oc-go-m1
     runner: opencode
     model: go/m1
     label: M1
-    fuel: provider
+    usage: provider
     tier: easy
     hosts: [local]
     instances: [inst-a]
@@ -55,7 +55,7 @@ offerings:
     runner: opencode
     model: custom/thing
     label: Thing
-    fuel: provider
+    usage: provider
     tier: easy
     hosts: [local]
     instances: [inst-b]
@@ -63,7 +63,7 @@ offerings:
     runner: amp
     mode: some-mode
     label: One
-    fuel: amp
+    usage: amp
     tier: easy
     hosts: [local]
 `
@@ -158,7 +158,7 @@ func TestRunProposesTestedNewModels(t *testing.T) {
 		t.Fatalf("no claude proposal: %+v", rep.Proposals)
 	}
 	o := c.Offering
-	if o.Label != "Alpha 5.6" || o.Version != "5.6" || o.Tier != "hardest" || o.Fuel != "claude" ||
+	if o.Label != "Alpha 5.6" || o.Version != "5.6" || o.Tier != "hardest" || o.Usage != "claude" ||
 		strings.Join(o.Hosts, ",") != "local,far" || strings.Join(o.Speeds, ",") != "standard,fast" || len(c.Guessed) != 0 {
 		t.Errorf("claude offering: %+v guessed %v", o, c.Guessed)
 	}

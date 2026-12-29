@@ -202,7 +202,7 @@ func printDiscoverReport(w io.Writer, rep discover.Report) {
 			line := fmt.Sprintf("  %-7s %s", p.Kind, p.ID)
 			if p.Offering != nil {
 				o := p.Offering
-				line += fmt.Sprintf("  %s: %s, tier %s, fuel %s", o.Runner, o.Label, o.Tier, o.Fuel)
+				line += fmt.Sprintf("  %s: %s, tier %s, usage %s", o.Runner, o.Label, o.Tier, o.Usage)
 				if len(o.Efforts) > 0 {
 					line += ", efforts " + strings.Join(o.Efforts, "/")
 				}

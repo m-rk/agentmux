@@ -288,7 +288,7 @@ func discoverClaude(ctx context.Context, env Env, cfg catalogue.Config, rep *Rep
 		found := map[string]bool{}
 		// The alias names the newest model this Claude Code knows; the
 		// run that resolves it is also its test.
-		a := env.Try(ctx, probe.Target{Provider: catalogue.FuelClaude, Runner: catalogue.RunnerClaudeCode, Model: alias})
+		a := env.Try(ctx, probe.Target{Provider: catalogue.UsageClaude, Runner: catalogue.RunnerClaudeCode, Model: alias})
 		model := ""
 		for _, m := range a.Models {
 			if strings.HasPrefix(m, "claude-"+alias+"-") && claudeModelPattern.MatchString(m) {
@@ -317,7 +317,7 @@ func discoverClaude(ctx context.Context, env Env, cfg catalogue.Config, rep *Rep
 					next = c
 					break
 				}
-				t := env.Try(ctx, probe.Target{Provider: catalogue.FuelClaude, Runner: catalogue.RunnerClaudeCode, Model: c})
+				t := env.Try(ctx, probe.Target{Provider: catalogue.UsageClaude, Runner: catalogue.RunnerClaudeCode, Model: c})
 				if t.Err == nil && contains(t.Models, c) {
 					found[c], next = true, c
 					break
@@ -417,7 +417,7 @@ func discoverCodex(ctx context.Context, env Env, cfg catalogue.Config, rep *Repo
 		if len(o.Speeds) == 1 {
 			o.Speeds = nil
 		}
-		t := probe.Target{Provider: catalogue.FuelChatGPT, Runner: catalogue.RunnerCodex, Model: m.Slug}
+		t := probe.Target{Provider: catalogue.UsageChatGPT, Runner: catalogue.RunnerCodex, Model: m.Slug}
 		if len(o.Efforts) > 0 {
 			t.Effort = o.Efforts[0]
 		}
@@ -584,15 +584,15 @@ func newOffering(tpl catalogue.Offering, runner, model, id string) catalogue.Off
 		Family:  tpl.Family,
 		Efforts: tpl.Efforts,
 		Speeds:  tpl.Speeds,
-		Fuel:    tpl.Fuel,
+		Usage:   tpl.Usage,
 		Tier:    tpl.Tier,
 		Hosts:   tpl.Hosts,
 	}
 	if baseKey(tpl.Model) != baseKey(model) {
 		o.Family = ""
 	}
-	if o.Fuel == "" {
-		o.Fuel = defaultFuel[runner]
+	if o.Usage == "" {
+		o.Usage = defaultUsage[runner]
 	}
 	if o.Tier == "" {
 		o.Tier = catalogue.TierHard
@@ -603,10 +603,10 @@ func newOffering(tpl catalogue.Offering, runner, model, id string) catalogue.Off
 	return o
 }
 
-var defaultFuel = map[string]string{
-	catalogue.RunnerClaudeCode: catalogue.FuelClaude,
-	catalogue.RunnerCodex:      catalogue.FuelChatGPT,
-	catalogue.RunnerOpencode:   catalogue.FuelProvider,
+var defaultUsage = map[string]string{
+	catalogue.RunnerClaudeCode: catalogue.UsageClaude,
+	catalogue.RunnerCodex:      catalogue.UsageChatGPT,
+	catalogue.RunnerOpencode:   catalogue.UsageProvider,
 }
 
 func claudeLabel(alias, ver string) string {

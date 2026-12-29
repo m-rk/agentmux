@@ -5,7 +5,8 @@
 //
 // The JSON shape of Offering and Catalogue is a contract for other
 // programs (dispatch option builders, UIs). Add fields; don't rename or
-// repurpose them.
+// repurpose them. A better name is added beside the old one, which stays
+// with the same value: see oldnames.go.
 package catalogue
 
 import (
@@ -31,12 +32,12 @@ const (
 	RunnerKilo       = "kilo"
 )
 
-// Fuel tanks: which pool of usage an offering draws from.
+// Usage pools: which pool an offering draws from.
 const (
-	FuelClaude   = "claude"
-	FuelChatGPT  = "chatgpt"
-	FuelAmp      = "amp"
-	FuelProvider = "provider"
+	UsageClaude   = "claude"
+	UsageChatGPT  = "chatgpt"
+	UsageAmp      = "amp"
+	UsageProvider = "provider"
 )
 
 // Tiers: how hard a job the offering is meant for.
@@ -94,8 +95,8 @@ type Offering struct {
 	// Speeds are the serving speeds it accepts, e.g. "standard" and
 	// "fast". Empty: no speed option.
 	Speeds []string `yaml:"speeds,omitempty" json:"speeds,omitempty"`
-	// Fuel is the usage pool it draws from: one of the Fuel* names.
-	Fuel string `yaml:"fuel" json:"fuel"`
+	// Usage is the usage pool it draws from: one of the Usage* names.
+	Usage string `yaml:"usage" json:"usage"`
 	// Tier is the difficulty tier: easy, hard or hardest.
 	Tier string `yaml:"tier" json:"tier"`
 	// Mode is the Amp mode (a built-in or a plugin mode) a launch passes
@@ -134,11 +135,11 @@ type HostAvailability struct {
 	CheckedAt string `json:"checked_at,omitempty"`
 }
 
-// Fuel describes one fuel tank. The cap on a tank is a fact the
+// UsagePool describes one usage pool. The cap on a pool is a fact the
 // operator sets by hand when it cannot be read from the provider.
-type FuelTank struct {
+type UsagePool struct {
 	Name string `yaml:"name" json:"name"`
-	// CapPercent is the share of the tank agentmux-launched work may
+	// CapPercent is the share of the pool agentmux-launched work may
 	// use, 0-100. Zero: no cap recorded.
 	CapPercent int `yaml:"cap_percent,omitempty" json:"cap_percent,omitempty"`
 	// CapSource is "manual" (set by hand in config) or "provider"
@@ -152,8 +153,8 @@ type FuelTank struct {
 
 // Config is the host config file.
 type Config struct {
-	Offerings []Offering `yaml:"offerings"`
-	Fuel      []FuelTank `yaml:"fuel,omitempty"`
+	Offerings []Offering  `yaml:"offerings"`
+	Usage     []UsagePool `yaml:"usage,omitempty"`
 	// Providers and Models are the provider-first catalogue (AMUX-171):
 	// accepted models and what is known of who bills them.
 	Providers []ProviderConfig `yaml:"providers,omitempty"`
@@ -163,9 +164,9 @@ type Config struct {
 // Catalogue is what `agentmux models list -json` carries under the
 // "catalogue" key.
 type Catalogue struct {
-	Version   int        `json:"version"`
-	Offerings []Offering `json:"offerings"`
-	Fuel      []FuelTank `json:"fuel,omitempty"`
+	Version   int         `json:"version"`
+	Offerings []Offering  `json:"offerings"`
+	Usage     []UsagePool `json:"usage,omitempty"`
 	// Providers and Models are the provider-first view (AMUX-171): every
 	// model once, with the runners that reach it. Offerings are unchanged.
 	Providers []ProviderInfo `json:"providers"`
@@ -233,10 +234,10 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(o.Label) == "" {
 			return fmt.Errorf("catalogue: %s: label is required", who)
 		}
-		switch o.Fuel {
-		case FuelClaude, FuelChatGPT, FuelAmp, FuelProvider:
+		switch o.Usage {
+		case UsageClaude, UsageChatGPT, UsageAmp, UsageProvider:
 		default:
-			return fmt.Errorf("catalogue: %s: unknown fuel %q", who, o.Fuel)
+			return fmt.Errorf("catalogue: %s: unknown usage %q", who, o.Usage)
 		}
 		switch o.Tier {
 		case TierEasy, TierHard, TierHardest:
@@ -259,14 +260,14 @@ func (c Config) Validate() error {
 	if err := validateModels(c); err != nil {
 		return err
 	}
-	for _, f := range c.Fuel {
+	for _, f := range c.Usage {
 		if f.CapPercent < 0 || f.CapPercent > 100 {
-			return fmt.Errorf("catalogue: fuel %q: cap_percent must be 0-100", f.Name)
+			return fmt.Errorf("catalogue: usage %q: cap_percent must be 0-100", f.Name)
 		}
 		switch f.CapSource {
 		case "", "manual", "provider":
 		default:
-			return fmt.Errorf("catalogue: fuel %q: cap_source must be manual or provider", f.Name)
+			return fmt.Errorf("catalogue: usage %q: cap_source must be manual or provider", f.Name)
 		}
 	}
 	return nil

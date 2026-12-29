@@ -1,6 +1,6 @@
 # Example ~/.config/agentmux/catalogue.yaml. Every name below is made up;
 # the real file lives in host config, never in the repo.
-fuel:
+usage:
   - name: chatgpt
     cap_percent: 50          # a fact set by hand: it cannot be read from the provider
     cap_source: manual
@@ -13,7 +13,7 @@ offerings:
     family: example-large
     efforts: [low, medium, high]
     speeds: [standard, fast]
-    fuel: claude
+    usage: claude
     tier: hardest
     hosts: [local, host-a]
   - id: codex-mid
@@ -23,14 +23,14 @@ offerings:
     label: Mid
     family: example-mid
     efforts: [low, medium, high]
-    fuel: chatgpt
+    usage: chatgpt
     tier: hard
     hosts: [local]
   - id: amp-deep
     runner: amp
     mode: example-deep       # an Amp mode; a launch picks it instead of amp.yaml's mode
     label: Amp deep
-    fuel: amp
+    usage: amp
     tier: hard
     hosts: [local, host-a]
   - id: opencode-small
@@ -38,7 +38,7 @@ offerings:
     model: example-provider/small-3
     label: Small
     family: example-small
-    fuel: provider
+    usage: provider
     tier: easy
     instances: [example-worker]   # instances created with this provider and model
     hosts: [host-a]

@@ -15,7 +15,7 @@ import (
 // config. So the hub sends each host the probe targets its catalogue names
 // for that host, in the gateway's runners request, and the host keeps them
 // here for its own hourly probe (AMUX-145). Before this, a remote host's
-// probe found nothing to probe and its tanks stayed "not probed yet".
+// probe found nothing to probe and its pools stayed "not probed yet".
 
 // MaxHubTargets bounds how many targets a host keeps from the hub.
 const MaxHubTargets = 32

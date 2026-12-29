@@ -37,19 +37,19 @@ func TestCheckHostsRecordsFailures(t *testing.T) {
 	}
 }
 
-func TestReadFuelReportsFailureOnTheTank(t *testing.T) {
-	cat := catalogue.Catalogue{Fuel: []catalogue.FuelTank{{Name: "chatgpt", CapPercent: 50, CapSource: "manual"}, {Name: "claude"}}}
-	readFuel(context.Background(), &cat, true, func(context.Context) (string, error) { return "", catalogue.ErrUnmasked })
-	if cat.Fuel[0].Subscription == "" || cat.Fuel[1].Subscription != "" {
-		t.Errorf("fuel: %+v", cat.Fuel)
+func TestReadUsagePoolsReportsFailureOnTheTank(t *testing.T) {
+	cat := catalogue.Catalogue{Usage: []catalogue.UsagePool{{Name: "chatgpt", CapPercent: 50, CapSource: "manual"}, {Name: "claude"}}}
+	readUsagePools(context.Background(), &cat, true, func(context.Context) (string, error) { return "", catalogue.ErrUnmasked })
+	if cat.Usage[0].Subscription == "" || cat.Usage[1].Subscription != "" {
+		t.Errorf("usage: %+v", cat.Usage)
 	}
-	readFuel(context.Background(), &cat, true, func(context.Context) (string, error) { return "present", nil })
-	if cat.Fuel[0].Subscription != "present" || cat.Fuel[0].CapPercent != 50 {
-		t.Errorf("fuel: %+v", cat.Fuel)
+	readUsagePools(context.Background(), &cat, true, func(context.Context) (string, error) { return "present", nil })
+	if cat.Usage[0].Subscription != "present" || cat.Usage[0].CapPercent != 50 {
+		t.Errorf("usage: %+v", cat.Usage)
 	}
-	cat.Fuel[0].Subscription = ""
-	readFuel(context.Background(), &cat, false, func(context.Context) (string, error) { return "present", nil })
-	if cat.Fuel[0].Subscription != "" {
+	cat.Usage[0].Subscription = ""
+	readUsagePools(context.Background(), &cat, false, func(context.Context) (string, error) { return "present", nil })
+	if cat.Usage[0].Subscription != "" {
 		t.Error("read without amp")
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 // Provider health is what `agentmux models probe` found when it last sent
-// each provider tank one tiny request. `models list -json` carries it under
+// each provider pool one tiny request. `models list -json` carries it under
 // "providers", next to "catalogue". Like Offering, the JSON shape is a
 // contract for other programs (UP-231): add fields, don't rename them.
 
@@ -28,9 +28,9 @@ const (
 	ErrKindOther   = "other"
 )
 
-// ProviderHealth is the last probe of one provider tank on one host.
+// ProviderHealth is the last probe of one provider pool on one host.
 type ProviderHealth struct {
-	// Provider is the tank: claude, chatgpt, amp, or an opencode/kilo
+	// Provider is the pool: claude, chatgpt, amp, or an opencode/kilo
 	// provider such as ollama.
 	Provider string `json:"provider"`
 	Label    string `json:"label"`

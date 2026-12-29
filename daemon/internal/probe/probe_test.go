@@ -115,14 +115,14 @@ func TestMergeKeepsOtherHosts(t *testing.T) {
 
 const testCatalogue = `
 offerings:
-  - {id: opus, runner: claude-code, model: claude-big, label: Opus, fuel: claude, tier: hardest, hosts: [local, mini]}
-  - {id: sol, runner: codex, model: codex-large, label: Sol, efforts: [low, high], fuel: chatgpt, tier: hard, hosts: [local]}
-  - {id: luna, runner: codex, model: codex-small, label: Luna, efforts: [low, high], fuel: chatgpt, tier: easy, hosts: [local]}
-  - {id: amp-hard, runner: amp, mode: deep, label: Deep, fuel: amp, tier: hard, hosts: [local]}
-  - {id: amp-easy, runner: amp, mode: rush, label: Rush, fuel: amp, tier: easy, hosts: [local, mini]}
-  - {id: oc-tt, runner: opencode, model: acme-llm/open-1, label: GLM, fuel: provider, tier: easy, hosts: [local]}
-  - {id: oc-ol, runner: opencode, model: ollama/open-1:cloud, label: GLM cloud, fuel: provider, tier: easy, hosts: [local]}
-  - {id: kilo-tt, runner: kilo, model: acme-llm/other, label: Other, fuel: provider, tier: easy, hosts: [local]}
+  - {id: opus, runner: claude-code, model: claude-big, label: Opus, usage: claude, tier: hardest, hosts: [local, mini]}
+  - {id: sol, runner: codex, model: codex-large, label: Sol, efforts: [low, high], usage: chatgpt, tier: hard, hosts: [local]}
+  - {id: luna, runner: codex, model: codex-small, label: Luna, efforts: [low, high], usage: chatgpt, tier: easy, hosts: [local]}
+  - {id: amp-hard, runner: amp, mode: deep, label: Deep, usage: amp, tier: hard, hosts: [local]}
+  - {id: amp-easy, runner: amp, mode: rush, label: Rush, usage: amp, tier: easy, hosts: [local, mini]}
+  - {id: oc-tt, runner: opencode, model: acme-llm/open-1, label: GLM, usage: provider, tier: easy, hosts: [local]}
+  - {id: oc-ol, runner: opencode, model: ollama/open-1:cloud, label: GLM cloud, usage: provider, tier: easy, hosts: [local]}
+  - {id: kilo-tt, runner: kilo, model: acme-llm/other, label: Other, usage: provider, tier: easy, hosts: [local]}
 `
 
 func TestTargetsPickTheCheapestEntryPerProvider(t *testing.T) {

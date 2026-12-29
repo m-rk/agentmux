@@ -13,8 +13,8 @@ import (
 )
 
 const modelsCatalogue = `offerings:
-  - {id: claude-alpha-5-5, runner: claude-code, model: claude-alpha-5-5, label: Alpha 5.5, family: claude-alpha, fuel: claude, tier: hardest, hosts: [local]}
-  - {id: codex-mdl-6-sun, runner: codex, model: mdl-6-sun, label: Sun 6, fuel: chatgpt, tier: hard, hosts: [local]}
+  - {id: claude-alpha-5-5, runner: claude-code, model: claude-alpha-5-5, label: Alpha 5.5, family: claude-alpha, usage: claude, tier: hardest, hosts: [local]}
+  - {id: codex-mdl-6-sun, runner: codex, model: mdl-6-sun, label: Sun 6, usage: chatgpt, tier: hard, hosts: [local]}
 providers:
   - {id: subgo, billing: subscription, amp_connection: model_provider_subgo}
 models:
@@ -42,7 +42,7 @@ type modelFake struct {
 	fakeEnv
 	ampConn  map[string]string // amp model -> connection
 	ampCalls []string
-	quotaAt  string // model whose test answers out of fuel
+	quotaAt  string // model whose test answers out of usage
 }
 
 func newModelFake() *modelFake {
@@ -232,7 +232,7 @@ func TestRunModelsProposesEveryProviderBatch(t *testing.T) {
 	}
 }
 
-func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
+func TestRunModelsStopsAtOutOfUsageAndLimitsDaily(t *testing.T) {
 	f := newModelFake()
 	f.quotaAt = "subgo/new-2"
 	st := LoadTestState("/nonexistent")
@@ -244,12 +244,12 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 			tested = append(tested, tr.Model)
 		}
 	}
-	// new-2 answers out of fuel, and nothing after it is tried.
+	// new-2 answers out of usage, and nothing after it is tried.
 	if strings.Join(tested, ",") != "subgo/kept-1,subgo/new-1,subgo/new-2" {
 		t.Errorf("tested %v", tested)
 	}
-	if st.FirstPass["subgo opencode"] != "" || st.OutOfFuel["subgo"] == "" {
-		t.Errorf("state after out of fuel: %+v", st)
+	if st.FirstPass["subgo opencode"] != "" || st.OutOfUsage["subgo"] == "" {
+		t.Errorf("state after out of usage: %+v", st)
 	}
 	g := modelProposal(mps, "models:subgo")
 	if g == nil || batchModel(g, "subgo/new-1") == nil || batchModel(g, "subgo/new-free") != nil {
@@ -260,10 +260,10 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 	RunModels(context.Background(), f.modelEnv(), mustParse(t, modelsCatalogue), &st, &Report{})
 	for _, tr := range f.tries {
 		if tr.Provider == "subgo" {
-			t.Errorf("tested on an out-of-fuel day: %+v", tr)
+			t.Errorf("tested on an out-of-usage day: %+v", tr)
 		}
 	}
-	// A provider the hourly probe found out of fuel is skipped too.
+	// A provider the hourly probe found out of usage is skipped too.
 	st2 := LoadTestState("/nonexistent")
 	f3 := newModelFake()
 	env := f3.modelEnv()
@@ -271,7 +271,7 @@ func TestRunModelsStopsAtOutOfFuelAndLimitsDaily(t *testing.T) {
 	RunModels(context.Background(), env, mustParse(t, modelsCatalogue), &st2, &Report{})
 	for _, tr := range f3.tries {
 		if tr.Provider == "subgo" {
-			t.Errorf("tested while the probe says out of fuel: %+v", tr)
+			t.Errorf("tested while the probe says out of usage: %+v", tr)
 		}
 	}
 

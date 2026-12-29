@@ -2,7 +2,7 @@
 
 agentmux keeps one catalogue of what each runner can be launched as. Each
 entry (an *offering*) has a runner, a model id and version, a short label, a
-family, the effort levels and speeds it accepts, the fuel tank it draws from,
+family, the effort levels and speeds it accepts, the usage pool it draws from,
 a difficulty tier, and the hosts it is on. `agentmux models list -json`
 returns the catalogue with a live availability check per host.
 
@@ -27,6 +27,7 @@ command.
       "family": "example-large",
       "efforts": ["low", "medium", "high"],
       "speeds": ["standard", "fast"],
+      "usage": "claude",
       "fuel": "claude",
       "tier": "hardest",
       "hosts": [
@@ -35,6 +36,7 @@ command.
       ]
     }
   ],
+  "usage": [{"name": "chatgpt", "cap_percent": 50, "cap_source": "manual"}],
   "fuel": [{"name": "chatgpt", "cap_percent": 50, "cap_source": "manual"}]
 }
 ```
@@ -42,7 +44,7 @@ command.
 - `runner`: `claude-code`, `codex`, `amp`, `opencode` or `kilo`.
 - `icon`: a stable key per runner (`claude`, `codex`, `amp`, `opencode`,
   `kilo`) for UIs to map to an icon.
-- `fuel`: `claude`, `chatgpt`, `amp` or `provider`. `tier`: `easy`, `hard` or
+- `usage`: `claude`, `chatgpt`, `amp` or `provider`. `tier`: `easy`, `hard` or
   `hardest`.
 - `mode`: only on `amp` offerings. Each Amp mode is its own offering, and a
   launch passes it instead of the host-wide mode in `amp.yaml`.
@@ -60,7 +62,7 @@ command.
 
 Next to `offerings`, the catalogue has a provider-first view (`providers`
 and `models`). A **provider** is whoever bills a model's use, so it decides
-the fuel. A **model** belongs to one provider. A **runner** is what reaches
+the usage. A **model** belongs to one provider. A **runner** is what reaches
 it, and one model lists every runner that can, with one marked as the
 default. Amp is a runner, never a provider: a model reached through Amp is
 billed by whichever connected provider serves it.
@@ -68,7 +70,7 @@ billed by whichever connected provider serves it.
 ```json
 {
   "providers": [
-    {"id": "subco", "label": "Sub Co", "fuel": "subco", "billing": "subscription",
+    {"id": "subco", "label": "Sub Co", "usage": "subco", "fuel": "subco", "billing": "subscription",
      "trains_on_prompts": false, "hosted_in": "somewhere", "runners": ["amp", "opencode"]}
   ],
   "models": [
@@ -84,6 +86,7 @@ billed by whichever connected provider serves it.
       "older": false,
       "efforts": ["low", "medium", "high"],
       "tier": "hard",
+      "usage": "subco",
       "fuel": "subco",
       "billing": "subscription",
       "trains_on_prompts": false,
@@ -215,8 +218,8 @@ the run says so.
 A provider's first pass on a runner tests all its routes there, one at a
 time. After that only new and failed routes are tested, 5 a day per
 provider and runner, so a runner that works again joins the model on a
-later search. A provider that answers out of fuel, or that the hourly
-probe last found out of fuel, is left alone for the rest of the day. A
+later search. A provider that answers out of usage, or that the hourly
+probe last found out of usage, is left alone for the rest of the day. A
 runner whose sign-in fails is left for that provider until the next
 search, so an expired key costs one test, and the failure is not held
 against the models: they wait for a test, and the provider's batch says
@@ -244,7 +247,7 @@ Results are kept in `~/.local/state/agentmux/model-tests.json`:
              "subco/example-2 amp": {"ok": true, "at": "..."}},
   "amp_routes": {"example-lab/example-2": {"connection": "model_provider_subco", "at": "..."}},
   "first_pass": {"subco amp": "2026-06-01T00:00:00Z"},
-  "out_of_fuel": {"subco": "2026-06-02"},
+  "out_of_usage": {"subco": "2026-06-02"},
   "sign_in": {"subco opencode": {"words": "This API key has expired. Create a new API key...", "at": "..."}}
 }
 ```
@@ -261,7 +264,7 @@ session's own replies, not assumed. Codex and Amp instances refuse `-speed`.
 
 `agentmux models list -json` returns `{"sources": [...], "catalogue": {...},
 "providers": [...]}`; `providers` is the last [provider probe](models-probe.md)
-of each provider tank on each host.
+of each provider pool on each host.
 For each host named in `hosts`, it asks:
 
 - this machine (`local`, or its own hostname): which runner executables are on `PATH`;
@@ -305,14 +308,30 @@ checked the same way.
   there has said which agent the instance runs. A machine with no catalogue
   file checks nothing.
 
-## Fuel
+## Usage
 
-`fuel[]` records caps that can't be read from a provider as `cap_source:
-manual`. When Amp is installed, the `chatgpt` tank also gets `subscription`:
+`usage[]` records caps that can't be read from a provider as `cap_source:
+manual`. When Amp is installed, the `chatgpt` pool also gets `subscription`:
 `present`, `absent` or `unreadable: <why>`, from `amp config model-providers list`.
 That output is read only after a check that no key appears in the clear
 (an unmasked-looking word makes the read fail and the output is dropped); only
 the yes/no is kept, and no key is ever stored or printed.
+
+### The old name, `fuel`
+
+`usage` was called `fuel`. The old name keeps working:
+
+- **JSON:** wherever `models list -json` and the saved proposals say `usage`
+  (offerings, providers, models and the top-level list), `fuel` is there too
+  with the same value. New readers should read `usage`, and fall back to
+  `fuel` when it's missing, as it is from an older agentmux.
+- **`catalogue.yaml`:** a file that says `fuel` still loads, and one file can
+  use both names in different entries. An entry that gives both with
+  different values is refused, naming the entry. `models accept` leaves
+  existing entries as they are and writes new ones with `usage`.
+- **Saved results:** `out_of_fuel` in `model-tests.json` is read as
+  `out_of_usage`, which is what the next search saves.
+- **Plain text:** `models list` and `models discover` say `usage` only.
 
 ## Opencode chats on any catalogue model
 

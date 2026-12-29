@@ -22,18 +22,18 @@ func TestExampleParses(t *testing.T) {
 	if c.Offerings[2].Icon != "amp" || c.Offerings[0].Icon != "claude" {
 		t.Errorf("icons: %q %q", c.Offerings[0].Icon, c.Offerings[2].Icon)
 	}
-	if c.Fuel[0].CapSource != "manual" {
-		t.Errorf("fuel: %+v", c.Fuel)
+	if c.Usage[0].CapSource != "manual" {
+		t.Errorf("usage: %+v", c.Usage)
 	}
 }
 
 func TestJSONShapeIsStable(t *testing.T) {
-	o := Offering{ID: "a", Runner: RunnerAmp, Icon: "amp", Label: "A", Fuel: FuelAmp, Tier: TierEasy, Mode: "m",
+	o := Offering{ID: "a", Runner: RunnerAmp, Icon: "amp", Label: "A", Usage: UsageAmp, Tier: TierEasy, Mode: "m",
 		Hosts:        []string{"h"},
 		Availability: []HostAvailability{{Host: "h", Available: false, Reason: "unreachable"}}}
 	b, _ := json.Marshal(o)
 	got := string(b)
-	for _, want := range []string{`"id":"a"`, `"runner":"amp"`, `"icon":"amp"`, `"label":"A"`, `"fuel":"amp"`, `"tier":"easy"`, `"mode":"m"`,
+	for _, want := range []string{`"id":"a"`, `"runner":"amp"`, `"icon":"amp"`, `"label":"A"`, `"usage":"amp"`, `"tier":"easy"`, `"mode":"m"`,
 		`"hosts":[{"host":"h","available":false,"reason":"unreachable"}]`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
@@ -43,20 +43,20 @@ func TestJSONShapeIsStable(t *testing.T) {
 
 func TestValidateRefusals(t *testing.T) {
 	base := `offerings:
-  - {id: a, runner: codex, model: m, label: A, fuel: chatgpt, tier: easy, hosts: [local]}
+  - {id: a, runner: codex, model: m, label: A, usage: chatgpt, tier: easy, hosts: [local]}
 `
 	if _, err := Parse([]byte(base)); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"duplicate id":      base + "  - {id: a, runner: codex, model: m, label: A, fuel: chatgpt, tier: easy, hosts: [local]}\n",
+		"duplicate id":      base + "  - {id: a, runner: codex, model: m, label: A, usage: chatgpt, tier: easy, hosts: [local]}\n",
 		"unknown runner":    strings.Replace(base, "codex", "nope", 1),
-		"unknown fuel":      strings.Replace(base, "chatgpt", "coal", 1),
+		"unknown usage":     strings.Replace(base, "chatgpt", "coal", 1),
 		"tier":              strings.Replace(base, "easy", "medium", 1),
 		"needs a mode":      strings.Replace(base, "runner: codex, model: m", "runner: amp", 1),
 		"only for the amp":  strings.Replace(base, "model: m", "model: m, mode: x", 1),
 		"hosts is required": strings.Replace(base, "hosts: [local]", "hosts: []", 1),
-		"cap_percent":       base + "fuel:\n  - {name: x, cap_percent: 150}\n",
+		"cap_percent":       base + "usage:\n  - {name: x, cap_percent: 150}\n",
 	}
 	for want, in := range cases {
 		_, err := Parse([]byte(in))

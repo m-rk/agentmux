@@ -13,7 +13,7 @@ import (
 )
 
 // Models, providers and runners are separate things (AMUX-171). A Model
-// belongs to the Provider that bills its use, which decides the fuel it
+// belongs to the Provider that bills its use, which decides the usage it
 // burns; one or more runners can reach it. Offerings stay as they are, and
 // each one that names a model is also shown as that model on its runner.
 
@@ -36,8 +36,8 @@ const (
 type ProviderConfig struct {
 	ID    string `yaml:"id" json:"id"`
 	Label string `yaml:"label,omitempty" json:"label,omitempty"`
-	// Fuel is the fuel tank it burns; empty means the provider's id.
-	Fuel string `yaml:"fuel,omitempty" json:"fuel,omitempty"`
+	// Usage is the usage pool it burns; empty means the provider's id.
+	Usage string `yaml:"usage,omitempty" json:"usage,omitempty"`
 	// Billing is subscription or per-use; empty is unknown.
 	Billing string `yaml:"billing,omitempty" json:"billing,omitempty"`
 	// TrainsOnPrompts lists model-name patterns (path.Match globs, such
@@ -97,7 +97,7 @@ func (m ModelConfig) ID() string { return m.Provider + "/" + m.Model }
 type ProviderInfo struct {
 	ID              string `json:"id"`
 	Label           string `json:"label"`
-	Fuel            string `json:"fuel"`
+	Usage           string `json:"usage"`
 	Billing         string `json:"billing"`
 	TrainsOnPrompts bool   `json:"trains_on_prompts"`
 	HostedIn        string `json:"hosted_in,omitempty"`
@@ -143,7 +143,7 @@ type Model struct {
 	Efforts     []string `json:"efforts,omitempty"`
 	Speeds      []string `json:"speeds,omitempty"`
 	Tier        string   `json:"tier,omitempty"`
-	Fuel        string   `json:"fuel"`
+	Usage       string   `json:"usage"`
 	Billing     string   `json:"billing"`
 	// TrainsOnPrompts: the provider trains on what is sent to it.
 	TrainsOnPrompts bool   `json:"trains_on_prompts"`
@@ -309,8 +309,8 @@ func buildModels(c Config, reports map[string]HostReport, localName string, test
 		pc, ok := provCfg[prov]
 		if !ok {
 			// An operator's own offering is theirs to run: it keeps the
-			// billing its fuel implies, and stays on.
-			pc = ProviderConfig{ID: prov, Billing: offeringBilling(o.Fuel)}
+			// billing its usage implies, and stays on.
+			pc = ProviderConfig{ID: prov, Billing: offeringBilling(o.Usage)}
 		}
 		on := true
 		mc.Enabled = &on
@@ -335,14 +335,14 @@ func modelFrom(mc ModelConfig, pc ProviderConfig, reports map[string]HostReport,
 		ID: mc.ID(), Provider: mc.Provider, Model: mc.Model, Label: mc.Label, Maker: mc.Maker,
 		Family: mc.Family, Version: mc.Version, ReleaseDate: mc.ReleaseDate,
 		Efforts: mc.Efforts, Speeds: mc.Speeds, Tier: mc.Tier,
-		Fuel: pc.Fuel, Billing: pc.Billing, HostedIn: pc.HostedIn,
+		Usage: pc.Usage, Billing: pc.Billing, HostedIn: pc.HostedIn,
 		TrainsOnPrompts: trainsOn(pc, mc.Model), Test: TestUntested,
 	}
 	if m.Label == "" {
 		m.Label = mc.Model
 	}
-	if m.Fuel == "" {
-		m.Fuel = mc.Provider
+	if m.Usage == "" {
+		m.Usage = mc.Provider
 	}
 	if m.Billing == "" {
 		m.Billing = BillingUnknown
@@ -438,9 +438,9 @@ func availability(hosts []string, runner, unavailable string, reports map[string
 func offeringModel(o Offering) (provider, model string) {
 	switch o.Runner {
 	case RunnerClaudeCode:
-		return FuelClaude, o.Model
+		return UsageClaude, o.Model
 	case RunnerCodex:
-		return FuelChatGPT, o.Model
+		return UsageChatGPT, o.Model
 	case RunnerOpencode, RunnerKilo:
 		if p, m, ok := strings.Cut(o.Model, "/"); ok && p != "" && m != "" {
 			return p, m
@@ -449,9 +449,9 @@ func offeringModel(o Offering) (provider, model string) {
 	return "", ""
 }
 
-func offeringBilling(fuel string) string {
-	switch fuel {
-	case FuelClaude, FuelChatGPT:
+func offeringBilling(usage string) string {
+	switch usage {
+	case UsageClaude, UsageChatGPT:
 		return BillingSubscription
 	}
 	return BillingUnknown
@@ -487,7 +487,7 @@ func providerInfos(models []Model, provCfg map[string]ProviderConfig) []Provider
 		p, ok := byID[m.Provider]
 		if !ok {
 			pc := provCfg[m.Provider]
-			p = &ProviderInfo{ID: m.Provider, Label: pc.Label, Fuel: m.Fuel, Billing: m.Billing, HostedIn: pc.HostedIn,
+			p = &ProviderInfo{ID: m.Provider, Label: pc.Label, Usage: m.Usage, Billing: m.Billing, HostedIn: pc.HostedIn,
 				TrainsOnPrompts: len(pc.TrainsOnPrompts) > 0}
 			if p.Label == "" {
 				p.Label = m.Provider

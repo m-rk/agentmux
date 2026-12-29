@@ -273,7 +273,7 @@ func runSmokeCommand(ctx context.Context, name string, args ...string) ([]byte, 
 //     and was refused, so the job failed every day.
 //   - probe: `models probe -dry-run` must find something to probe. A host
 //     without a catalogue that the hub has not handed targets probes
-//     nothing, and `models list` shows its tanks as "not probed yet".
+//     nothing, and `models list` shows its pools as "not probed yet".
 func selfUpdateSmokeJobs(ctx context.Context, bin string, gcJob func() (string, []string, error), run smokeRunner) []string {
 	var warnings []string
 	if gcBin, args, err := gcJob(); err != nil {
@@ -289,7 +289,7 @@ func selfUpdateSmokeJobs(ctx context.Context, bin string, gcJob func() (string, 
 	case json.Unmarshal(out, &dry) != nil:
 		warnings = append(warnings, "models probe -dry-run: unreadable output: "+selfupdate.LastLine(out))
 	case len(dry.Targets) == 0:
-		warnings = append(warnings, "models probe has nothing to probe: this host has no catalogue and the hub has not sent its targets yet, so models list shows its tanks as not probed yet")
+		warnings = append(warnings, "models probe has nothing to probe: this host has no catalogue and the hub has not sent its targets yet, so models list shows its pools as not probed yet")
 	}
 	return warnings
 }

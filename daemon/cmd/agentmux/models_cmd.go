@@ -65,7 +65,7 @@ func runModelsCmd(args []string) {
 	ctx := context.Background()
 	reports := checkHosts(ctx, cfg.Hosts(), time.Now(), localRunnerProbe, gatewayRunnerProbe(*hostsPath, cfg))
 	cat := catalogue.Build(cfg, reports, address.LocalHostName(), catalogue.LoadModelTests(catalogue.ModelTestsPath(runas.CurrentUserHome())))
-	readFuel(ctx, &cat, catalogue.LocalRunners()[catalogue.RunnerAmp], catalogue.AmpChatGPTSubscription)
+	readUsagePools(ctx, &cat, catalogue.LocalRunners()[catalogue.RunnerAmp], catalogue.AmpChatGPTSubscription)
 	providers := probe.Rows(cfg, reports, address.LocalHostName())
 	if *jsonOut {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"sources": results, "catalogue": cat, "providers": providers})
@@ -86,7 +86,7 @@ func runModelsCmd(args []string) {
 }
 
 // printCatalogue is the plain-text view: one line per offering and host.
-// The probe column is the provider tank's last probe on that host.
+// The probe column is the provider pool's last probe on that host.
 func printCatalogue(cat catalogue.Catalogue, providers []catalogue.ProviderHealth) {
 	health := map[string]catalogue.ProviderHealth{}
 	for _, p := range providers {
@@ -103,7 +103,7 @@ func printCatalogue(cat catalogue.Catalogue, providers []catalogue.ProviderHealt
 			if !a.Available {
 				status = "unavailable: " + a.Reason
 			}
-			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID, o.Runner, name, o.Tier, o.Fuel, a.Host, status, probeColumn(health, provider, a.Host))
+			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID, o.Runner, name, o.Tier, o.Usage, a.Host, status, probeColumn(health, provider, a.Host))
 		}
 	}
 	printModels(cat)
@@ -131,7 +131,7 @@ func printModels(cat catalogue.Catalogue) {
 				if !a.Available {
 					status = "unavailable: " + a.Reason
 				}
-				fmt.Printf("model\t%s%s\t%s%s\tfuel %s\t%s\t%s\ttest %s\t%s\t%s\n", m.ID, older, r.Runner, def, m.Fuel, m.Billing, state, m.Test, a.Host, status)
+				fmt.Printf("model\t%s%s\t%s%s\tusage %s\t%s\t%s\ttest %s\t%s\t%s\n", m.ID, older, r.Runner, def, m.Usage, m.Billing, state, m.Test, a.Host, status)
 			}
 		}
 	}

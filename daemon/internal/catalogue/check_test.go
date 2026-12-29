@@ -10,7 +10,7 @@ import (
 
 func TestBuildNeverDropsAFailedHost(t *testing.T) {
 	c, err := Parse([]byte(`offerings:
-  - {id: a, runner: codex, model: m, label: A, fuel: chatgpt, tier: easy, hosts: [local, far, gone, bare]}
+  - {id: a, runner: codex, model: m, label: A, usage: chatgpt, tier: easy, hosts: [local, far, gone, bare]}
 `))
 	if err != nil {
 		t.Fatal(err)
