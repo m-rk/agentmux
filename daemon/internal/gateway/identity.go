@@ -18,6 +18,7 @@ import (
 // Identity is who a request came from, as the tailnet vouches for it.
 type Identity struct {
 	Node   string   // machine name (not a DNS name)
+	NodeID string   // stable node ID, which a rename keeps; may be empty
 	Login  string   // owning user's login name; for logs only
 	Tags   []string // ACL tags on the node; for logs only
 	Grants []gatewayapi.Grant
@@ -82,6 +83,7 @@ func TailscaleWhois(tailscaleBin, capability string) Whois {
 type whoisJSON struct {
 	Node struct {
 		Name         string   `json:"Name"`
+		StableID     string   `json:"StableID"`
 		ComputedName string   `json:"ComputedName"`
 		Tags         []string `json:"Tags"`
 	} `json:"Node"`
@@ -107,7 +109,7 @@ func ParseWhois(data []byte, capability string) (Identity, error) {
 	if name == "" {
 		return Identity{}, errors.New("whois output has no node name")
 	}
-	id := Identity{Node: name, Login: w.UserProfile.LoginName, Tags: w.Node.Tags}
+	id := Identity{Node: name, NodeID: w.Node.StableID, Login: w.UserProfile.LoginName, Tags: w.Node.Tags}
 	raw, ok := w.CapMap[capability]
 	if !ok || string(raw) == "null" {
 		return id, nil

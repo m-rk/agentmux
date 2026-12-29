@@ -59,8 +59,11 @@ type Config struct {
 	// SendLimit and OtherLimit are per principal; the zero Config uses the
 	// Default limits. A Limit with PerMinute < 0 turns that limit off.
 	SendLimit, OtherLimit *Limit
-	WhoisTTL              time.Duration // 0 means WhoisTTL
-	Now                   func() time.Time
+	// JobSettings is the file that turns the job operations on (see
+	// LoadJobSettings). Empty leaves them off.
+	JobSettings string
+	WhoisTTL    time.Duration // 0 means WhoisTTL
+	Now         func() time.Time
 }
 
 // Server is the gateway's http.Handler.
@@ -71,6 +74,11 @@ type Server struct {
 	send    *limiter
 	other   *limiter
 	now     func() time.Time
+
+	jobs        *limiter
+	jobSettings string
+	jobSlots    chan struct{}
+	jobTimeout  time.Duration
 }
 
 // New builds a Server from cfg.
@@ -101,6 +109,11 @@ func New(cfg Config) *Server {
 		send:    newLimiter(sendLimit, now),
 		other:   newLimiter(otherLimit, now),
 		now:     now,
+
+		jobs:        newLimiter(DefaultJobLimit, now),
+		jobSettings: cfg.JobSettings,
+		jobSlots:    make(chan struct{}, maxJobCommands),
+		jobTimeout:  jobTimeout,
 	}
 }
 
@@ -145,6 +158,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, a *access) {
 	}
 
 	id, err := s.whois.lookup(r.Context(), r.RemoteAddr)
+	if err != nil && gatewayapi.IsJobOp(op) {
+		// Still refused, but the caller should keep its report.
+		s.refuse(w, a, http.StatusServiceUnavailable, safesend.ReasonUnavailable, "the caller could not be looked up")
+		return
+	}
 	if err != nil || id.Principal() == "" {
 		s.refuse(w, a, http.StatusForbidden, safesend.ReasonForbidden, "caller is not a known tailnet node")
 		return
@@ -156,6 +174,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, a *access) {
 	}
 	if op == gatewayapi.OpEvents {
 		s.refuse(w, a, http.StatusNotImplemented, safesend.ReasonUnsupported, "events are not implemented")
+		return
+	}
+
+	if gatewayapi.IsJobOp(op) {
+		s.jobOp(w, r, a, id, op)
 		return
 	}
 

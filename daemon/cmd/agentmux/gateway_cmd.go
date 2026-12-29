@@ -35,7 +35,7 @@ const (
 
 const gatewayUsage = `usage: agentmux gateway run -capability NAME [-listen ADDR] [-socket PATH] [-tailscale PATH]
                             [-send-rate N/min] [-send-burst N] [-rate N/min] [-burst N]
-                            [-insecure-test-grants FILE]
+                            [-jobs FILE] [-insecure-test-grants FILE]
        agentmux gateway install -capability NAME [-listen ADDR] [-bin PATH] [-run-user USER] [-print]`
 
 // runGatewayCmd is `agentmux gateway`: the per-host HTTP service that lets an
@@ -67,6 +67,7 @@ func runGatewayRun(args []string) {
 	sendBurst := fs.Int("send-burst", gateway.DefaultSendLimit.Burst, "send burst per caller")
 	rate := fs.String("rate", "300/min", "sustained rate per caller for every other operation, N/min (0 turns the limit off)")
 	burst := fs.Int("burst", gateway.DefaultOtherLimit.Burst, "burst per caller for every other operation")
+	jobs := fs.String("jobs", gateway.DefaultJobSettingsPath(), "settings that name the one machine allowed to fetch and report approved jobs; no file means jobs are off")
 	testGrants := fs.String("insecure-test-grants", "", "FILE of grants (JSON array); serve loopback only and treat every request as principal "+loopbackTestPrincipal+" with these grants, skipping tailscale whois. For trying the gateway without a tailnet policy; never use in service")
 	fs.Parse(args)
 
@@ -118,6 +119,8 @@ func runGatewayRun(args []string) {
 		Logger:     logger,
 		SendLimit:  &sendLimit,
 		OtherLimit: &otherLimit,
+
+		JobSettings: *jobs,
 	})
 	// No write timeout: a send may wait out a busy session for minutes.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}

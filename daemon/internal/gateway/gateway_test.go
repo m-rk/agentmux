@@ -296,7 +296,7 @@ func TestFailsClosed(t *testing.T) {
 
 func TestParseWhois(t *testing.T) {
 	const cap = "example.com/cap/agentmux-gateway"
-	good := `{"Node":{"Name":"Orch-Box.example.ts.net.","ComputedName":"","Tags":["tag:agentmux-host"],
+	good := `{"Node":{"StableID":"node-1","Name":"Orch-Box.example.ts.net.","ComputedName":"","Tags":["tag:agentmux-host"],
 	  "CapMap":{"example.com/cap/agentmux-gateway":[{"ops":["send"],"sessions":["*@*"]}]}},
 	  "UserProfile":{"LoginName":"someone@example.com"},
 	  "CapMap":{"example.com/cap/agentmux-gateway":[
@@ -310,7 +310,7 @@ func TestParseWhois(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Node != "Orch-Box" || id.Principal() != "orch-box" || id.Login != "someone@example.com" || len(id.Tags) != 1 {
+	if id.Node != "Orch-Box" || id.NodeID != "node-1" || id.Principal() != "orch-box" || id.Login != "someone@example.com" || len(id.Tags) != 1 {
 		t.Errorf("identity = %+v", id)
 	}
 	// Node.CapMap is the peer's own; only the top-level CapMap counts.

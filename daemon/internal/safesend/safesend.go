@@ -37,6 +37,7 @@ const (
 	// Gateway only.
 	ReasonForbidden   Reason = "forbidden"    // caller lacks the capability for this op/session
 	ReasonRateLimited Reason = "rate_limited" // caller is over its send rate
+	ReasonUnavailable Reason = "unavailable"  // what answers this is away for now; try again
 )
 
 // Retryable reports whether the same send may succeed later without anyone
@@ -45,7 +46,7 @@ const (
 // goes in over unsent text. A retry of a stuck message presses Enter on it again
 // and never pastes a second copy.
 func (r Reason) Retryable() bool {
-	return r == ReasonBusy || r == ReasonDraft || r == ReasonStuck || r == ReasonFailed || r == ReasonRateLimited
+	return r == ReasonBusy || r == ReasonDraft || r == ReasonStuck || r == ReasonFailed || r == ReasonRateLimited || r == ReasonUnavailable
 }
 
 // State is what a session's pane says about taking input.

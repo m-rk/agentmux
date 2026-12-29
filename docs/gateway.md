@@ -26,7 +26,8 @@ The wire format is in `daemon/internal/gatewayapi`. The server is
    sessions those grants' patterns match. `create` is checked against the
    address of the session it would create, `<new instance>@<this host>`.
 5. Rate limits apply per principal: sends and creates share one bucket, 30 a
-   minute (burst 10); everything else 300 a minute (burst 60).
+   minute (burst 10); the two job requests
+   share 60 a minute (burst 10); everything else 300 a minute (burst 60).
 
 It fails closed. If whois fails, the node has no name, the capability is
 missing, or its value is not an array, every request gets `403 forbidden`.
@@ -39,7 +40,7 @@ For `send`, a request that parsed and was then refused (`forbidden`,
 `rate_limited`, or any reason `ops.Send` gives, such as `busy`) is HTTP 200
 with the same result object a delivered send has, `ok: false` and a `reason`.
 Every other operation, `create` included, refuses with a non-2xx status from
-`gatewayapi.HTTPStatus` (400, 403, 404, 421, 429, 501, 500). `events` is
+`gatewayapi.HTTPStatus` (400, 403, 404, 421, 429, 501, 503, 500). `events` is
 reserved and answers 501.
 
 ## Tailnet policy
@@ -71,7 +72,7 @@ Each entry of the array is a grant object:
 
 | field      | meaning |
 |------------|---------|
-| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `selfupdate-check`, `runners` |
+| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `selfupdate-check`, `runners`, `job-next`, `job-report` |
 | `sessions` | `path.Match` patterns over `<instance>@<host>`; `*` does not match `/` |
 
 Entries add up: a call is allowed if any one entry allows it. There is no
@@ -668,6 +669,67 @@ agentmux sessions versions my-mac
 agentmux sessions selfupdate-log my-mac
 ```
 
+## Jobs for another machine
+
+`job-next` and `job-report` let one other machine ask this host for its
+approved jobs and report on them. The machine always makes the request: this
+host never connects to it, and it listens on nothing. agentmux doesn't know
+what a job is. It checks who is asking, then hands the request to a command
+of yours, which decides everything else.
+
+Both are off until `~/.config/agentmux/gateway-jobs.yaml` names the machine:
+
+```yaml
+machine:
+  name: mac-one            # its tailnet machine name, lower case
+  node_id: nEXAMPLE1CNTRL  # Node.StableID in `tailscale whois --json <its ip>`
+command: [/usr/local/bin/job-desk, gateway]
+```
+
+- Only the file's owner may be able to write it (`chmod 600`), because it
+  names a command to run. An incomplete file or an unknown field turns jobs
+  off.
+- It is read on every request, so changing or removing it needs no restart.
+- The command runs as the gateway's user, without a shell. Its first word is
+  an absolute path. Nothing from a request is ever in its arguments.
+
+The caller must match both the name and the node ID, and also needs a grant.
+Give the job ops an entry of their own, because an older gateway ignores a
+whole entry that has an op it doesn't know:
+
+```json
+{"ops": ["job-next", "job-report"], "sessions": ["*@*"]}
+```
+
+The machine posts one JSON object of its own. The command gets it on stdin,
+unread, beside the machine as the gateway checked it:
+
+```json
+{"contract": 1, "request": "job-next",
+ "machine": {"name": "mac-one", "node_id": "nEXAMPLE1CNTRL"}, "body": {}}
+```
+
+It exits 0 and prints one JSON object:
+
+| stdout | the machine gets |
+|---|---|
+| `{"status": "ok", "reply": {...}}` | 200 with `reply` as it is |
+| `{"status": "refused", "reason": "invalid", "detail": "..."}` | 400 |
+| `{"status": "refused", "reason": "forbidden", "detail": "..."}` | 403 |
+| anything else, another exit code, over 64 KiB, or no answer in 10 seconds | 503 `unavailable` |
+
+`unavailable` means keep the report and send it again. The gateway also
+answers it when jobs are off, the settings can't be used, the caller can't be
+looked up, or two job commands are already running. A body over 4 KiB for
+`job-next`, or 128 KiB for `job-report`, gets 413.
+
+The gateway keeps nothing between requests, so the command has to notice a
+repeated report. It must also cope with being run twice at once, and with a
+caller that hung up: the command is left to finish, so a report can be kept
+although the machine never saw the answer. The two requests share their own
+limit of 60 a minute (burst 10). The log never has a request's body or the
+command's output.
+
 ## Running it
 
 ```sh
@@ -684,6 +746,7 @@ Flags:
 | `-tailscale PATH` | `tailscale` | CLI used for whois and `ip -4` |
 | `-send-rate N/min`, `-send-burst N` | 30/min, 10 | per principal; `0` turns the limit off |
 | `-rate N/min`, `-burst N` | 300/min, 60 | per principal, all other ops |
+| `-jobs FILE` | `~/.config/agentmux/gateway-jobs.yaml` | see [Jobs for another machine](#jobs-for-another-machine); no file means off |
 | `-insecure-test-grants FILE` | off | see below |
 
 The process needs the `agentmuxd` socket and the ability to run

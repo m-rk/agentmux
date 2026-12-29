@@ -41,7 +41,7 @@ const (
 )
 
 // Ops lists every operation a capability may name.
-var Ops = []string{OpList, OpStatus, OpThreads, OpRead, OpSend, OpCreate, OpTemplateAdd, OpRun, OpStop, OpRetire, OpGC, OpEvents, OpShipPublish, OpVersions, OpSelfUpdateLog, OpSelfUpdateCheck, OpRunners}
+var Ops = []string{OpList, OpStatus, OpThreads, OpRead, OpSend, OpCreate, OpTemplateAdd, OpRun, OpStop, OpRetire, OpGC, OpEvents, OpShipPublish, OpVersions, OpSelfUpdateLog, OpSelfUpdateCheck, OpRunners, OpJobNext, OpJobReport}
 
 // Path is the URL path for op, e.g. /v1/send.
 func Path(op string) string { return "/v1/" + op }
@@ -240,6 +240,8 @@ func HTTPStatus(r safesend.Reason) int {
 		return http.StatusTooManyRequests
 	case safesend.ReasonNotLocal:
 		return http.StatusMisdirectedRequest
+	case safesend.ReasonUnavailable:
+		return http.StatusServiceUnavailable
 	case safesend.ReasonUnsupported:
 		return http.StatusNotImplemented
 	default:
