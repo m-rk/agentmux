@@ -91,6 +91,10 @@ WantedBy=timers.target
 // already makes that harmless — a tick that does fire mid-update just
 // skips its own send-keys and retries next time — but skipping the
 // attempt entirely here avoids the wasted invocation and its log noise.
+//
+// It reads the state rather than asking is-active: the update is a oneshot,
+// which is "activating" for as long as it runs, and is-active doesn't count
+// that. If the state can't be read, the check runs.
 const claudeCodeTickServiceTemplate = `[Unit]
 Description=Periodic health check for %[1]s / %[2]s
 After=network-online.target
@@ -99,7 +103,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=%[3]s
-ExecCondition=/bin/sh -c '! systemctl is-active --quiet %[5]s'
+ExecCondition=/bin/sh -c '! systemctl show --property=ActiveState --value %[5]s | grep -qxE "active|activating|deactivating"'
 ExecStart=%[4]s session run --instance %[1]s
 TimeoutStartSec=90
 `

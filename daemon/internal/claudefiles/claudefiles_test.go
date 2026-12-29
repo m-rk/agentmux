@@ -3,6 +3,7 @@ package claudefiles
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,9 +23,29 @@ func write(t *testing.T, dir, id string, at time.Time) string {
 	return p
 }
 
+// The names are those Claude Code itself gave such folders (AMUX-196), with
+// the hashes worked out for these paths the way that matched its own.
 func TestSlug(t *testing.T) {
-	if got := Slug("/work/my.app"); got != "-work-my-app" {
-		t.Fatalf("Slug = %q", got)
+	long := "/work/" + strings.Repeat("long", 60)
+	for workdir, want := range map[string]string{
+		"/work/my.app":                 "-work-my-app",
+		"/work/under_score":            "-work-under-score",
+		"/work/sp ace":                 "-work-sp-ace",
+		"/work/plus+at@tilde~":         "-work-plus-at-tilde-",
+		"/work/dot.dash-":              "-work-dot-dash-",
+		"/work/UPPER9":                 "-work-UPPER9",
+		"/work/caf\u00e9":              "-work-caf-",
+		"/work/e\u0301x":               "-work-e-x",
+		"/work/\u65e5\u672c":           "-work---",
+		"/work/a\U0001F600b":           "-work-a--b",
+		"/" + strings.Repeat("a", 199): "-" + strings.Repeat("a", 199),
+		"/" + strings.Repeat("a", 200): "-" + strings.Repeat("a", 199) + "-b6ymvl",
+		long + "_a":                    "-work-" + strings.Repeat("long", 60)[:194] + "-pwxig1",
+		long + "_b":                    "-work-" + strings.Repeat("long", 60)[:194] + "-pwxig2",
+	} {
+		if got := Slug(workdir); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", workdir, got, want)
+		}
 	}
 }
 

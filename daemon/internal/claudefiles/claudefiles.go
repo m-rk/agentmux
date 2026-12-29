@@ -7,14 +7,40 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
-// Slug mirrors Claude Code's own (undocumented, empirically confirmed)
-// project-directory naming: every "/" and "." becomes "-".
+// maxSlug is the longest name Claude Code gives a project directory before
+// it cuts the name and adds a hash.
+const maxSlug = 200
+
+// Slug mirrors Claude Code's own (undocumented) project-directory naming, as
+// seen by running it in folders with such names: everything but ASCII
+// letters and digits becomes "-", one for each UTF-16 unit, so two for an
+// emoji. A name over maxSlug is cut there and ends in "-" and a hash of the
+// whole path.
 func Slug(workdir string) string {
-	return strings.NewReplacer("/", "-", ".", "-").Replace(workdir)
+	units := utf16.Encode([]rune(workdir))
+	slug := make([]byte, len(units))
+	var hash int32
+	for i, u := range units {
+		hash = hash*31 + int32(u)
+		slug[i] = '-'
+		if u >= 'a' && u <= 'z' || u >= 'A' && u <= 'Z' || u >= '0' && u <= '9' {
+			slug[i] = byte(u)
+		}
+	}
+	if len(slug) <= maxSlug {
+		return string(slug)
+	}
+	abs := int64(hash)
+	if abs < 0 {
+		abs = -abs
+	}
+	return string(slug[:maxSlug]) + "-" + strconv.FormatInt(abs, 36)
 }
 
 // Dirs is the directories that can hold workdir's transcripts. When workdir
