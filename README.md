@@ -113,6 +113,9 @@ Every backend here aims for:
   tmux session name live. Changing a Claude Code Remote Control display name
   requires a restart; see [Known limitations](#known-limitations) if keeping
   one exact transcript is important.
+- **Sessions come back by themselves** — on Linux, a five-minute check
+  restarts a session whose tmux has died, also when you quit the agent by
+  hand; to keep one down, use `agentmux control -instance NAME -action stop`.
 - **Headless view/send-keys** — `agentmux view -instance NAME` prints a
   read-only snapshot of a tmux pane and `agentmux send-keys` types into it,
   without attaching. See [AGENTS.md](AGENTS.md) for why this matters to

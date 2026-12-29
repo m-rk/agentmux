@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,32 @@ func TestHealthCheckSkipsWhileTheUpdateRuns(t *testing.T) {
 			if got := cmd.Run() == nil; got != runs {
 				t.Errorf("%s: with the update %q the check runs = %v, want %v", name, state, got, runs)
 			}
+		}
+	}
+}
+
+// AMUX-197: every family's health check brings back a session whose tmux has
+// died, through the root repair step and never on its own.
+func TestEveryHealthCheckRepairsADeadSession(t *testing.T) {
+	const update = "agentmux-probe-update.service"
+	for name, unit := range map[string]string{
+		"claude": fmt.Sprintf(claudeCodeTickServiceTemplate, "probe", "s", "alice", "/bin/agentmux", update),
+		"other":  fmt.Sprintf(agentmuxTickServiceTemplate, "probe", "alice", "/bin/agentmux", update),
+		"amp":    fmt.Sprintf(ampTickServiceTemplate, "probe", "alice", "/bin/agentmux", update),
+		"codex":  fmt.Sprintf(codexTickServiceTemplate, "probe", "alice", "/bin/agentmux"),
+	} {
+		repair := strings.Index(unit, "\nExecCondition=+/bin/agentmux session repair --instance probe\n")
+		if repair < 0 || repair > strings.Index(unit, "\nExecStart=/bin/agentmux session run --instance probe\n") {
+			t.Errorf("%s: no repair step before the check in:\n%s", name, unit)
+		}
+		if update := strings.Index(unit, "-update.service"); update > repair {
+			t.Errorf("%s: the repair comes before the update guard", name)
+		}
+		if strings.Contains(unit, "is-active") {
+			t.Errorf("%s: the main unit stays active when tmux dies, so the check must not skip on that", name)
+		}
+		if strings.Contains(unit, "KillMode=") {
+			t.Errorf("%s: a check must leave nothing running behind it", name)
 		}
 	}
 }

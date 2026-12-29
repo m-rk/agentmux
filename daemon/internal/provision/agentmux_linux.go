@@ -88,6 +88,7 @@ Wants=network-online.target
 Type=oneshot
 User=%[2]s
 ExecCondition=/bin/sh -c '! systemctl show --property=ActiveState --value %[4]s | grep -qxE "active|activating|deactivating"'
+ExecCondition=+%[3]s session repair --instance %[1]s
 ExecStart=%[3]s session run --instance %[1]s
 TimeoutStartSec=90
 `

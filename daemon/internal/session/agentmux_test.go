@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -268,6 +270,44 @@ func TestLatestKiloSessionIDUsesProvidedEnv(t *testing.T) {
 	}
 	if id != "isolated-session" {
 		t.Errorf("latestKiloSessionID = %q, want %q", id, "isolated-session")
+	}
+}
+
+// AMUX-197: a kilo that never answers must not hold up the start, nor leave
+// itself or a process it started behind.
+func TestLatestKiloSessionIDGivesUpOnAHungKilo(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	previousWithPath, previousTimeout := withPath, kiloListTimeout
+	t.Cleanup(func() { withPath, kiloListTimeout = previousWithPath, previousTimeout })
+	kiloListTimeout = 500 * time.Millisecond
+	withPath = func(string, ...string) *exec.Cmd {
+		cmd := exec.Command("/bin/sh", "-c", `sleep 30 & echo $! > "$PID_FILE"; wait`)
+		cmd.Env = append(os.Environ(), "PID_FILE="+pidFile)
+		return cmd
+	}
+	began := time.Now()
+	_, err := latestKiloSessionID(t.TempDir(), nil)
+	if err == nil || !strings.Contains(err.Error(), "no answer within") {
+		t.Errorf("err = %v, want one that says kilo gave no answer", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("took %s", took)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); strings.Contains(string(stat), ") Z ") {
+			break // ended, only not collected yet
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the process kilo started is still running")
+		}
 	}
 }
 

@@ -94,7 +94,12 @@ WantedBy=timers.target
 //
 // It reads the state rather than asking is-active: the update is a oneshot,
 // which is "activating" for as long as it runs, and is-active doesn't count
-// that. If the state can't be read, the check runs.
+// that. If the state can't be read, the check goes on to the next line.
+//
+// That line, in every family's check, brings back a session whose tmux has
+// died: as root ("+"), because it restarts the session's main unit. The check
+// itself then runs only if tmux was alive. See session.Repair. The unit keeps
+// the default KillMode, so nothing that a check starts outlives it.
 const claudeCodeTickServiceTemplate = `[Unit]
 Description=Periodic health check for %[1]s / %[2]s
 After=network-online.target
@@ -104,6 +109,7 @@ Wants=network-online.target
 Type=oneshot
 User=%[3]s
 ExecCondition=/bin/sh -c '! systemctl show --property=ActiveState --value %[5]s | grep -qxE "active|activating|deactivating"'
+ExecCondition=+%[4]s session repair --instance %[1]s
 ExecStart=%[4]s session run --instance %[1]s
 TimeoutStartSec=90
 `

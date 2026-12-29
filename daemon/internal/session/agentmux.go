@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/provision"
@@ -310,7 +312,7 @@ func latestKiloSessionID(workdir string, env []string) (string, error) {
 	cmd := withPath("kilo", "session", "list", "--format", "json")
 	cmd.Dir = workdir
 	cmd.Env = append(cmd.Env, env...)
-	out, err := cmd.Output()
+	out, err := outputWithin(cmd, kiloListTimeout)
 	if err != nil {
 		return "", fmt.Errorf("listing kilo sessions: %w", err)
 	}
@@ -346,6 +348,34 @@ func latestKiloSessionID(workdir string, env []string) (string, error) {
 		}
 	}
 	return best, nil
+}
+
+// kiloListTimeout bounds `kilo session list`. Without it, a list that hung
+// left its process behind after every failed start. A var so tests can shrink
+// it.
+var kiloListTimeout = 30 * time.Second
+
+// outputWithin is cmd.Output with a time limit. It ends the command's whole
+// process group, since a CLI is often a launcher for another process.
+func outputWithin(cmd *exec.Cmd, limit time.Duration) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(limit, func() {
+		timedOut.Store(true)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	})
+	defer timer.Stop()
+	err := cmd.Wait()
+	if timedOut.Load() {
+		return nil, fmt.Errorf("no answer within %s", limit)
+	}
+	return out.Bytes(), err
 }
 
 // kiloSeedTimeout bounds how long the one-shot `kilo run` used by

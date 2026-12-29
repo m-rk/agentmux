@@ -34,6 +34,8 @@ RestartSec=30
 WantedBy=multi-user.target
 `
 
+// Codex has no nightly update to wait for; the repair line is explained at
+// claudeCodeTickServiceTemplate.
 const codexTickServiceTemplate = `[Unit]
 Description=Periodic health check for agentmux codex instance %[1]s
 After=network-online.target
@@ -42,7 +44,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=%[2]s
-ExecCondition=/bin/sh -c '! systemctl is-active --quiet agentmux-%[1]s.service'
+ExecCondition=+%[3]s session repair --instance %[1]s
 ExecStart=%[3]s session run --instance %[1]s
 TimeoutStartSec=90
 `
