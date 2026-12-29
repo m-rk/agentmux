@@ -30,12 +30,16 @@ const guildMessagesIntent = 1 << 9
 var wakeMu sync.Mutex
 var lastWake time.Time
 
+// writeWake touches path, giving it a newer modification time every time, so
+// ask serve sees each answer however soon it follows the last. Ask serve
+// itself gathers a burst into one look; holding a touch back here would leave
+// an answer recorded just after that look until the next regular one.
 func writeWake(path string) error {
 	wakeMu.Lock()
 	defer wakeMu.Unlock()
 	now := time.Now()
-	if now.Sub(lastWake) < 300*time.Millisecond {
-		return nil
+	if !now.After(lastWake) {
+		now = lastWake.Add(time.Nanosecond)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -425,11 +429,9 @@ func (l *Listener) HandleMessage(ctx context.Context, raw json.RawMessage) error
 	if err != nil || !added {
 		return err
 	}
-	if err := l.Client.putReaction(ctx, m.ChannelID, m.ID, "👀"); err != nil {
-		return err
-	}
+	// Before the receipt, which can be slow or refused.
 	l.wake()
-	return nil
+	return l.Client.putReaction(ctx, m.ChannelID, m.ID, "👀")
 }
 
 func (l *Listener) wake() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -376,33 +377,37 @@ func TestHandleMessageIgnoresNonAskForumThreads(t *testing.T) {
 	}
 }
 
-func TestWriteWakeDebouncesSignals(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "asks.wake")
-	wakeMu.Lock()
-	previous := lastWake
-	lastWake = time.Time{}
-	wakeMu.Unlock()
-	t.Cleanup(func() {
-		wakeMu.Lock()
-		lastWake = previous
-		wakeMu.Unlock()
-	})
-	if err := writeWake(path); err != nil {
-		t.Fatal(err)
-	}
-	first, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeWake(path); err != nil {
-		t.Fatal(err)
-	}
-	second, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !first.ModTime().Equal(second.ModTime()) {
-		t.Fatalf("debounced wake changed mtime: %s -> %s", first.ModTime(), second.ModTime())
+// AMUX-197: ask serve looks when the wake file's time changes, so each
+// answer must change it, however close it is to the last one.
+func TestEveryQuickAnswerWakesAskServe(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		putStatus int
+	}{
+		{name: "receipts work"},
+		{name: "receipts refused", putStatus: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &answersServer{putStatus: tc.putStatus}
+			s := a.server(t)
+			defer s.Close()
+			l := newListener(t, s)
+			var last time.Time
+			for i := range 20 {
+				raw, _ := json.Marshal(map[string]any{"id": fmt.Sprint(600 + i), "channel_id": "900", "timestamp": "2026-10-08T00:00:00Z", "author": map[string]any{"id": "777"}})
+				if err := l.HandleMessage(context.Background(), raw); (err != nil) != (tc.putStatus != 0) {
+					t.Fatalf("answer %d: %v", i, err)
+				}
+				info, err := os.Stat(l.Store.Path + ".wake")
+				if err != nil {
+					t.Fatalf("answer %d: wake not written: %v", i, err)
+				}
+				if !info.ModTime().After(last) {
+					t.Fatalf("answer %d left the wake file as it was", i)
+				}
+				last = info.ModTime()
+			}
+		})
 	}
 }
 
