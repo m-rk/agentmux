@@ -67,6 +67,9 @@ var (
 		"opencode":    {"esc interrupt"},
 		"kilo":        {"esc interrupt"},
 	}
+	// Claude Code's busy marker cut short by a narrow pane or a long footer:
+	// "… · esc to …". A prompt's own "Esc to cancel" starts with a capital.
+	claudeBusyCut = regexp.MustCompile(`(?m)· esc(?: t| to(?: [a-z]*)?)? ?…\s*$`)
 	// A numbered choice menu with the cursor on it, as Claude Code draws
 	// permission and plan prompts.
 	claudeMenu = regexp.MustCompile(`(?m)^\s*❯\s+\d+\.\s`)
@@ -109,7 +112,26 @@ func Classify(agent, pane string) State {
 			return StateBusy
 		}
 	}
-	return classifyInput(agent, styled, lines)
+	st := classifyInput(agent, styled, lines)
+	if agent != "claude-code" || st == StatePrompt {
+		return st
+	}
+	if claudeBusyCut.MatchString(lastLines(lines, footerLines)) {
+		return StateBusy
+	}
+	// Only a running turn keeps a message queued.
+	if box, ok := claudeInputBox(lines); ok && st == StateReady && showsQueuedHint(styled, box) {
+		return StateBusy
+	}
+	return st
+}
+
+// showsQueuedHint reports whether the input box holds Claude Code's own
+// queuedHint and nothing else. The same words typed by a person are drawn
+// at normal weight, so they are not the hint; nor is anything in a capture
+// without styling, where the two look the same.
+func showsQueuedHint(styled []string, box claudeBox) bool {
+	return strings.TrimSpace(box.text) == queuedHint && suggestionOnly(styled, box.line)
 }
 
 // queuedHint is what Claude Code greys into its empty input box while a
@@ -130,15 +152,9 @@ func ClassifyMidturn(agent, pane string) State {
 	for i, l := range styled {
 		lines[i] = ansiSeq.ReplaceAllString(l, "")
 	}
-	box, ok := claudeInputBox(lines)
 	st := classifyInput(agent, styled, lines)
-	switch {
-	case st == StatePrompt:
-		return StatePrompt
-	case !ok:
+	if _, ok := claudeInputBox(lines); !ok && st != StatePrompt {
 		return StateBusy
-	case strings.TrimSpace(box.text) == queuedHint:
-		return StateReady
 	}
 	return st
 }
@@ -254,29 +270,32 @@ func suggestionOnly(styled []string, idx int) bool {
 		return false
 	}
 	line := styled[idx]
+	if strings.Contains(line, "[Pasted text") {
+		return false // someone's paste, however it is drawn
+	}
 	// Skip the prompt glyph itself, which is styled differently.
 	at := strings.Index(line, "❯")
 	if at < 0 {
 		return false
 	}
 	line = line[at+len("❯"):]
-	var dim, reverse bool
+	var pen sgr
 	seen := false
 	for i := 0; i < len(line); {
 		if loc := ansiSeq.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
 			seq := line[i : i+loc[1]]
 			i += loc[1]
 			if strings.HasSuffix(seq, "m") {
-				dim, reverse = applySGR(seq[2:len(seq)-1], dim, reverse)
+				pen.apply(seq[2 : len(seq)-1])
 			}
 			continue
 		}
 		r, n := utf8.DecodeRuneInString(line[i:])
 		i += n
-		if r == ' ' || r == '\u00a0' || reverse {
+		if r == ' ' || r == '\u00a0' || pen.reverse {
 			continue
 		}
-		if !dim {
+		if !pen.faint && !pen.grey {
 			return false
 		}
 		seen = true
@@ -284,40 +303,44 @@ func suggestionOnly(styled []string, idx int) bool {
 	return seen
 }
 
-// applySGR folds one SGR parameter list into the dim and reverse state.
-// Grey foregrounds count as dim: 90, 38;5;8 and the 38;5;232-255 ramp.
-func applySGR(params string, dim, reverse bool) (bool, bool) {
-	if params == "" {
-		return false, false
-	}
+// sgr is the drawing state suggestionOnly follows. faint is an attribute
+// and grey a colour, so resetting one leaves the other.
+type sgr struct{ faint, grey, reverse bool }
+
+// apply folds one SGR parameter list into the state. Grey foregrounds are
+// 90, 38;5;8, the 38;5;232-255 ramp and dark 38;2 greys.
+func (s *sgr) apply(params string) {
 	p := strings.Split(params, ";")
 	for i := 0; i < len(p); i++ {
 		switch p[i] {
-		case "0":
-			dim, reverse = false, false
-		case "2", "90":
-			dim = true
-		case "22", "39":
-			dim = false
+		case "", "0":
+			*s = sgr{}
+		case "2":
+			s.faint = true
+		case "22":
+			s.faint = false
+		case "90":
+			s.grey = true
+		case "39":
+			s.grey = false
 		case "7":
-			reverse = true
+			s.reverse = true
 		case "27":
-			reverse = false
+			s.reverse = false
 		case "38":
 			if i+2 < len(p) && p[i+1] == "5" {
 				n, _ := strconv.Atoi(p[i+2])
-				dim = n == 8 || n >= 232
+				s.grey = n == 8 || n >= 232
 				i += 2
 			} else if i+4 < len(p) && p[i+1] == "2" {
 				r, _ := strconv.Atoi(p[i+2])
 				g, _ := strconv.Atoi(p[i+3])
 				b, _ := strconv.Atoi(p[i+4])
-				dim = r == g && g == b && r < 200
+				s.grey = r == g && g == b && r < 200
 				i += 4
 			}
 		}
 	}
-	return dim, reverse
 }
 
 func lastLines(lines []string, n int) string {

@@ -278,3 +278,83 @@ func TestClassifyMidturn(t *testing.T) {
 		t.Errorf("Classify of a queued pane = %s, want busy", got)
 	}
 }
+
+// AMUX-195: Claude Code's hint in a session with a message queued is told
+// from the same words typed by a person by how it is drawn, whatever the
+// footer shows.
+func TestQueuedHint(t *testing.T) {
+	const (
+		words = "Press up to edit queued messages"
+		hint  = "\x1b[2m\x1b[39m" + words + "\x1b[0m"
+		full  = "  ⏸ manual mode on · 1 shell · esc to interrupt\n"
+	)
+	pane := func(input, footer string) string {
+		return strings.Replace(strings.Replace(claudeQueued, hint, input, 1), full, footer, 1)
+	}
+	footers := map[string]string{
+		"full":      full,
+		"cut":       "  ⏵⏵ auto mode on (shift+tab to cycle) · ⧉ an-example-attachment… · esc to …\n",
+		"no marker": "  ⏵⏵ auto mode on (shift+tab to cycle) · 1 shell\n",
+	}
+	for _, tc := range []struct {
+		name, input string
+		hint        bool
+	}{
+		{"hint", hint, true},
+		{"hint, cursor on its first letter", "\x1b[39m\x1b[7mP\x1b[0m\x1b[2mress up to edit queued messages\x1b[0m", true},
+		{"hint in grey", "\x1b[38;5;246m" + words + "\x1b[39m", true},
+		{"typed", "\x1b[39m" + words + "\x1b[7m \x1b[0m", false},
+		{"typed, cursor on its first letter", "\x1b[39m\x1b[7mP\x1b[0mress up to edit queued messages", false},
+		{"typed, more on the next line", "\x1b[39m" + words + "\n  and more", false},
+		{"grey ended before the text", "\x1b[90m\x1b[39m" + words, false},
+		{"words typed after the hint's", hint + " now", false},
+		{"a paste, drawn dim", "\x1b[2m\x1b[39m[Pasted text #1 +3 lines]\x1b[0m", false},
+		{"typed, capture without styling", words, false},
+	} {
+		for footer, line := range footers {
+			p := pane(tc.input, line)
+			if tc.name == "typed, capture without styling" {
+				p = ansiSeq.ReplaceAllString(p, "")
+			}
+			state, mid := StateBusy, StateReady
+			if !tc.hint {
+				mid = StateDraft
+				if footer == "no marker" {
+					state = StateDraft
+				}
+			}
+			if got := Classify("claude-code", p); got != state {
+				t.Errorf("%s, footer %s: Classify = %s, want %s", tc.name, footer, got, state)
+			}
+			if got := ClassifyMidturn("claude-code", p); got != mid {
+				t.Errorf("%s, footer %s: ClassifyMidturn = %s, want %s", tc.name, footer, got, mid)
+			}
+			if _, unsent := UnsentDigest("claude-code", p); unsent == tc.hint {
+				t.Errorf("%s, footer %s: unsent text = %v", tc.name, footer, unsent)
+			}
+		}
+	}
+}
+
+func TestBusyMarkerCutShort(t *testing.T) {
+	idle := strings.TrimRight(claudeIdle, "\n")
+	for _, tc := range []struct {
+		footer string
+		want   State
+	}{
+		{" · esc to …", StateBusy},
+		{" · esc to int…", StateBusy},
+		{" · esc to…", StateBusy},
+		{" · esc…", StateBusy},
+		{" · ← 1 agent", StateReady},
+		{" · an-example-name…", StateReady},
+		{" · describe…", StateReady},
+	} {
+		if got := Classify("claude-code", idle+tc.footer+"\n"); got != tc.want {
+			t.Errorf("%q: got %s, want %s", tc.footer, got, tc.want)
+		}
+	}
+	if got := Classify("claude-code", claudeMenuPrompt+"  auto mode on · esc to …\n"); got != StatePrompt {
+		t.Errorf("a prompt over a cut footer = %s", got)
+	}
+}

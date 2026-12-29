@@ -27,7 +27,11 @@ func midturnPane(input, footer string) string {
 }
 
 func TestSendMidturn(t *testing.T) {
-	const running = " · esc to interrupt"
+	const (
+		running = " · esc to interrupt"
+		// Claude Code's own hint, dim as it draws it.
+		queuedHint = "\x1b[2m\x1b[39mPress up to edit queued messages\x1b[0m"
+	)
 	home := runas.CurrentUserHome()
 	for _, tc := range []struct {
 		name, agent, pane string
@@ -38,7 +42,11 @@ func TestSendMidturn(t *testing.T) {
 	}{
 		{name: "busy without the flag", pane: midturnPane("", running), reason: safesend.ReasonBusy, outcome: "busy"},
 		{name: "busy", pane: midturnPane("", running), midturn: true, wentMidturn: true, outcome: "midturn"},
-		{name: "busy with a message queued", pane: midturnPane("Press up to edit queued messages", running), midturn: true, wentMidturn: true, outcome: "midturn"},
+		{name: "busy with a message queued", pane: midturnPane(queuedHint, running), midturn: true, wentMidturn: true, outcome: "midturn"},
+		{name: "busy with a message queued, footer cut short", pane: midturnPane(queuedHint, " · 2 shells · esc to …"), midturn: true, wentMidturn: true, outcome: "midturn"},
+		{name: "busy with a message queued, footer without the marker", pane: midturnPane(queuedHint, " · 2 shells"), midturn: true, wentMidturn: true, outcome: "midturn"},
+		{name: "the hint's words typed by a person", pane: midturnPane("Press up to edit queued messages", running), midturn: true, reason: safesend.ReasonDraft, outcome: "draft"},
+		{name: "the hint's words typed, footer cut short", pane: midturnPane("Press up to edit queued messages", " · 2 shells · esc to …"), midturn: true, reason: safesend.ReasonDraft, outcome: "draft"},
 		{name: "between turns", pane: midturnPane("", ""), midturn: true, outcome: "delivered"},
 		{name: "busy with a draft", pane: midturnPane("half a message", running), midturn: true, reason: safesend.ReasonDraft, outcome: "draft"},
 		{name: "draft hides the busy footer", pane: midturnPane("half a message", ""), midturn: true, reason: safesend.ReasonDraft, outcome: "draft"},
