@@ -58,7 +58,7 @@ func updateClaudeCode(name string) error {
 
 	if !compactOnUpdateEnabled(fields) {
 		if changed || !hasSessionAs(runUser, socket, session) {
-			if err := exec.Command("systemctl", "restart", serviceName).Run(); err != nil {
+			if err := restartUnit(serviceName); err != nil {
 				return fmt.Errorf("restarting %s: %w", serviceName, err)
 			}
 		}
@@ -69,7 +69,7 @@ func updateClaudeCode(name string) error {
 	if _, err := compactAndResolveResume(tmux, name, workdir, runUser, socket, session); err != nil {
 		return fmt.Errorf("compacting %s: %w", name, err)
 	}
-	if err := exec.Command("systemctl", "restart", serviceName).Run(); err != nil {
+	if err := restartUnit(serviceName); err != nil {
 		return fmt.Errorf("restarting %s: %w", serviceName, err)
 	}
 	return nil

@@ -21,6 +21,11 @@ const defaultClaudeCodeInstance = "claude-code"
 // dead until the nightly update timer (or a human) restarts it. Valid
 // for Type=oneshot (only Restart=always is forbidden).
 //
+// TimeoutStartSec=90: a start reads the whole chat it resumes for its model
+// (8 to 11 seconds for 1.7 GB on a busy host) and then gives Remote Control
+// up to about 20 seconds, which together can pass 30. The health check does
+// the same work when it finds the session gone, so it has the same limit.
+//
 // KillMode=process: the tmux server this unit's ExecStart launches must
 // survive the unit stopping/restarting (a Type=oneshot unit has no
 // long-lived main process, so at stop time systemd's default
@@ -44,7 +49,7 @@ RemainAfterExit=yes
 User=%[3]s
 ExecStart=%[4]s session run --instance %[1]s
 ExecStop=%[4]s session stop --instance %[1]s
-TimeoutStartSec=30
+TimeoutStartSec=90
 KillMode=process
 Restart=on-failure
 RestartSec=30
@@ -96,7 +101,7 @@ Type=oneshot
 User=%[3]s
 ExecCondition=/bin/sh -c '! systemctl is-active --quiet %[5]s'
 ExecStart=%[4]s session run --instance %[1]s
-TimeoutStartSec=30
+TimeoutStartSec=90
 `
 
 const claudeCodeTickTimerTemplate = `[Unit]

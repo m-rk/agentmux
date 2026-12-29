@@ -37,3 +37,12 @@ func TestInstanceUnitTemplatesUseKillModeProcess(t *testing.T) {
 		})
 	}
 }
+
+// A slow start, a big chat on a busy host, must fit in the limit (AMUX-194).
+func TestClaudeUnitsAllowASlowStart(t *testing.T) {
+	for name, unit := range map[string]string{"main": claudeCodeUnitTemplate, "health check": claudeCodeTickServiceTemplate} {
+		if !strings.Contains(unit, "\nTimeoutStartSec=90\n") {
+			t.Errorf("the %s unit's start limit isn't 90 seconds", name)
+		}
+	}
+}

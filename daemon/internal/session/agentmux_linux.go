@@ -43,7 +43,7 @@ func updateAgentmux(name string) error {
 	if before == after && hasSessionAs(runUser, socket, session) {
 		return nil // no version change, session already running
 	}
-	if err := exec.Command("systemctl", "restart", serviceName).Run(); err != nil {
+	if err := restartUnit(serviceName); err != nil {
 		return fmt.Errorf("restarting %s: %w", serviceName, err)
 	}
 	return nil

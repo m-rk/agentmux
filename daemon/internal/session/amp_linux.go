@@ -5,9 +5,6 @@ import (
 	"os/exec"
 )
 
-// restartAmpUnit is replaceable in tests.
-var restartAmpUnit = func(unit string) error { return exec.Command("systemctl", "restart", unit).Run() }
-
 // updateAmp runs as root (it needs to call systemctl), dropping to the
 // instance's run user via runas for the amp calls themselves — the same
 // split updateAgentmux and updateClaudeCode use.
@@ -93,7 +90,7 @@ func updateAmp(name string) error {
 		!ampNeedsRestart(changed, ampVersionID(string(after)), sessionAmpVersion(tmux, socket, session)) {
 		return nil // already running the installed version
 	}
-	if err := restartAmpUnit(serviceName); err != nil {
+	if err := restartUnit(serviceName); err != nil {
 		return fmt.Errorf("restarting %s: %w", serviceName, err)
 	}
 	return nil

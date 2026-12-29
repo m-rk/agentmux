@@ -117,8 +117,8 @@ func TestUpdateAmpRestartsSessionsLeftOnTheOldVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	prevRunAs, prevRestart := runAs, restartAmpUnit
-	t.Cleanup(func() { runAs, restartAmpUnit = prevRunAs, prevRestart })
+	prevRunAs, prevRestart := runAs, restartUnit
+	t.Cleanup(func() { runAs, restartUnit = prevRunAs, prevRestart })
 	runAs = func(runUser, name string, args ...string) *exec.Cmd {
 		switch {
 		case name == "amp" && args[0] == "update":
@@ -131,7 +131,7 @@ func TestUpdateAmpRestartsSessionsLeftOnTheOldVersion(t *testing.T) {
 		return exec.Command("true")
 	}
 	var restarted []string
-	restartAmpUnit = func(unit string) error { restarted = append(restarted, unit); return nil }
+	restartUnit = func(unit string) error { restarted = append(restarted, unit); return nil }
 	for _, name := range []string{"stale", "current"} {
 		if err := updateAmp(name); err != nil {
 			t.Fatalf("updateAmp(%s): %v", name, err)
