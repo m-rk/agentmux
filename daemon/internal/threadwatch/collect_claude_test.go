@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 // claudeTestOffsets is a minimal in-memory OffsetStore for collector tests.
@@ -22,7 +24,7 @@ func (o *claudeTestOffsets) Set(key string, value int64)  { o.m[key] = value }
 func claudeTestInstance(t *testing.T, workdir string) (Instance, string) {
 	t.Helper()
 	home := t.TempDir()
-	dir := filepath.Join(home, ".claude", "projects", claudeProjectSlug(workdir))
+	dir := filepath.Join(home, ".claude", "projects", claudefiles.Slug(workdir))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -37,15 +39,6 @@ func claudeCopyFixture(t *testing.T, fixture, dst string) {
 	}
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestClaudeProjectSlug(t *testing.T) {
-	if got, want := claudeProjectSlug("/home/u/apps/x"), "-home-u-apps-x"; got != want {
-		t.Errorf("claudeProjectSlug = %q, want %q", got, want)
-	}
-	if got, want := claudeProjectSlug("/home/u/my.app"), "-home-u-my-app"; got != want {
-		t.Errorf("claudeProjectSlug = %q, want %q", got, want)
 	}
 }
 
@@ -332,5 +325,35 @@ func TestClaudeCollectorTruncationRestartsAtZero(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Excerpt != "first message" {
 		t.Fatalf("post-truncation events = %+v", events)
+	}
+}
+
+// AMUX-192: the chat after a clear is watched too when the session's folder
+// is a link.
+func TestClaudeCollectorFollowsALinkedWorkdir(t *testing.T) {
+	root := t.TempDir()
+	real, link := filepath.Join(root, "real"), filepath.Join(root, "link")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	inst, dir := claudeTestInstance(t, link)
+	claudeCopyFixture(t, "session.jsonl", filepath.Join(dir, "before.jsonl"))
+	after := claudefiles.Dirs(inst.Home, link)[1]
+	if err := os.MkdirAll(after, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &ClaudeCollector{Backfill: true}
+	offsets := newClaudeTestOffsets()
+	first, err := c.Poll(context.Background(), inst, offsets)
+	if err != nil || len(first) == 0 {
+		t.Fatalf("before the clear: %d events, %v", len(first), err)
+	}
+	claudeCopyFixture(t, "session.jsonl", filepath.Join(after, "after.jsonl"))
+	second, err := c.Poll(context.Background(), inst, offsets)
+	if err != nil || len(second) != len(first) {
+		t.Fatalf("after the clear: %d events, want %d; %v", len(second), len(first), err)
 	}
 }

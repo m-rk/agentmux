@@ -11,11 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/m-rk/agentmux/daemon/internal/allowfiles"
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 	"github.com/m-rk/agentmux/daemon/internal/discovery"
 )
 
@@ -372,10 +372,8 @@ type ResumableSession struct {
 	LastModified time.Time
 }
 
-// ListResumable scans ~/.claude/projects/<slug>/*.jsonl for workdir — the
-// same directory Claude Code itself writes session transcripts to, keyed
-// by a slugified form of the working directory — and returns every
-// session ID found there, newest first. Not part of any bash installer:
+// ListResumable returns the ID of every Claude Code session found for
+// workdir (see claudefiles), newest first. Not part of any bash installer:
 // there was no discovery mechanism for this before, only the
 // --resume/AGENTMUX_RESUME flag accepting an opaque ID the caller already
 // had to know. resumeHomeDir resolves whose home directory to look in
@@ -391,30 +389,14 @@ func ListResumable(workdir, runUser string) ([]ResumableSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, ".claude", "projects", slugifyWorkdir(workdir))
-	entries, err := os.ReadDir(dir)
+	files, err := claudefiles.List(home, workdir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading %s: %w", dir, err)
+		return nil, fmt.Errorf("listing transcripts: %w", err)
 	}
-
 	var sessions []ResumableSession
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		sessions = append(sessions, ResumableSession{
-			SessionID:    strings.TrimSuffix(e.Name(), ".jsonl"),
-			LastModified: info.ModTime(),
-		})
+	for _, f := range files {
+		sessions = append(sessions, ResumableSession{SessionID: f.ID, LastModified: f.ModTime})
 	}
-	sort.Slice(sessions, func(i, j int) bool { return sessions[i].LastModified.After(sessions[j].LastModified) })
 	return sessions, nil
 }
 
@@ -436,8 +418,7 @@ func LastMessageIsCompactSummary(workdir, runUser string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(home, ".claude", "projects", slugifyWorkdir(workdir), sessions[0].SessionID+".jsonl")
-	return transcriptAtCompactBoundary(path)
+	return transcriptAtCompactBoundary(claudefiles.Path(home, workdir, sessions[0].SessionID))
 }
 
 // transcriptAtCompactBoundary reads back through the transcript at path until
@@ -475,19 +456,15 @@ const maxTailScanLines = 60000
 // LatestTranscriptBytes is the size of workdir's newest session transcript,
 // or 0 when there is none or it can't be read. It only feeds log lines.
 func LatestTranscriptBytes(workdir, runUser string) int64 {
-	sessions, err := ListResumable(workdir, runUser)
-	if err != nil || len(sessions) == 0 {
-		return 0
-	}
 	home, err := resumeHomeDir(runUser)
 	if err != nil {
 		return 0
 	}
-	info, err := os.Stat(filepath.Join(home, ".claude", "projects", slugifyWorkdir(workdir), sessions[0].SessionID+".jsonl"))
-	if err != nil {
+	files, err := claudefiles.List(home, workdir)
+	if err != nil || len(files) == 0 {
 		return 0
 	}
-	return info.Size()
+	return files[0].Size
 }
 
 // minTailScanLines is how many raw transcript lines tailLines tries to
@@ -727,16 +704,4 @@ func tailLines(path string, minLines int) ([][]byte, error) {
 			return lines, nil
 		}
 	}
-}
-
-// ClaudeTranscriptPath is where Claude Code keeps the chat sessionID of
-// workdir, for a user whose home is home.
-func ClaudeTranscriptPath(home, workdir, sessionID string) string {
-	return filepath.Join(home, ".claude", "projects", slugifyWorkdir(workdir), sessionID+".jsonl")
-}
-
-// slugifyWorkdir mirrors Claude Code's own (undocumented, empirically
-// confirmed) project-directory naming: every "/" and "." becomes "-".
-func slugifyWorkdir(workdir string) string {
-	return strings.NewReplacer("/", "-", ".", "-").Replace(workdir)
 }

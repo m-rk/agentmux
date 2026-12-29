@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 	"github.com/m-rk/agentmux/daemon/internal/pb"
 )
 
@@ -81,7 +82,7 @@ func newTestRunner(t *testing.T, workdir string, judge Judge) (runner *Runner, h
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 
-	projDir = filepath.Join(home, ".claude", "projects", claudeProjectSlug(workdir))
+	projDir = filepath.Join(home, ".claude", "projects", claudefiles.Slug(workdir))
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

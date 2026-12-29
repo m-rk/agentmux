@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 // A Claude Code transcript only grows, and a long session's file runs to
@@ -248,14 +249,14 @@ func (p *claudeParse) finish() {
 // Cursors are "@off.idx" keys; a legacy index cursor is still accepted.
 func (claudeReader) Read(ctx context.Context, src Source, thread, cursor string, limit int) (Page, error) {
 	if thread == "" {
-		ids, _, err := claudeFiles(src)
+		files, err := claudefiles.List(src.Home, src.Workdir)
 		if err != nil {
 			return Page{}, err
 		}
-		if len(ids) == 0 {
+		if len(files) == 0 {
 			return Page{}, ErrNoThread
 		}
-		thread = ids[0]
+		thread = files[0].ID
 	}
 	if !validThreadID(thread) {
 		return Page{}, fmt.Errorf("%w: %q", ErrNoThread, thread)
@@ -264,7 +265,7 @@ func (claudeReader) Read(ctx context.Context, src Source, thread, cursor string,
 	if err != nil {
 		return Page{}, err
 	}
-	f, err := os.Open(filepath.Join(claudeDir(src), thread+".jsonl"))
+	f, err := os.Open(claudefiles.Path(src.Home, src.Workdir, thread))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Page{}, fmt.Errorf("%w: %q", ErrNoThread, thread)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
 )
 
@@ -44,7 +45,7 @@ func claudeModelForLaunch(name, home, workdir, resume string, fields map[string]
 	if resume == "" {
 		return pin
 	}
-	pick, err := readClaudePick(provision.ClaudeTranscriptPath(home, workdir, resume))
+	pick, err := readClaudePick(claudefiles.Path(home, workdir, resume))
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "%s: reading the chat's model: %v\n", name, err)

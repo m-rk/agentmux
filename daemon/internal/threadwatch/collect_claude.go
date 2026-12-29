@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 // ClaudeCollector reads Claude Code's own JSONL transcripts. Transcripts
@@ -110,14 +111,6 @@ func (s *claudeFileState) takeUsage() Usage {
 	s.pendingUsage = Usage{}
 	s.hasUsage = false
 	return u
-}
-
-// claudeProjectSlug turns a working directory into the directory name
-// Claude Code stores its transcripts under.
-func claudeProjectSlug(workdir string) string {
-	slug := strings.ReplaceAll(workdir, "/", "-")
-	slug = strings.ReplaceAll(slug, ".", "-")
-	return slug
 }
 
 // claudeRecord is the subset of a Claude Code JSONL line's top-level shape
@@ -248,8 +241,11 @@ func claudeParseTime(ts string) time.Time {
 
 // Poll implements Collector.
 func (c *ClaudeCollector) Poll(ctx context.Context, inst Instance, offsets OffsetStore) ([]Event, error) {
-	dir := filepath.Join(inst.Home, ".claude", "projects", claudeProjectSlug(inst.Workdir))
-	paths, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	files, err := claudefiles.List(inst.Home, inst.Workdir)
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
 	if err != nil || len(paths) == 0 {
 		// No transcripts yet, or an unreadable/absent dir: nothing to
 		// report, not an error.

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 	"github.com/m-rk/agentmux/daemon/internal/provision"
 )
 
@@ -90,7 +91,7 @@ func TestRunClaudeCodeKeepsChatModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.chat != "" {
-				path := provision.ClaudeTranscriptPath(home, workdir, id)
+				path := claudefiles.Path(home, workdir, id)
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
 				}

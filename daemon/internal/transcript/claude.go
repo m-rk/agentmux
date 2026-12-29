@@ -5,13 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
-	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 func init() { register("claude-code", claudeReader{}) }
@@ -28,17 +26,6 @@ const (
 	// for a title; older ones are listed without one to keep listing cheap.
 	claudeTitleScan = 50
 )
-
-// claudeProjectSlug mirrors threadwatch's: the working directory with '/'
-// and '.' replaced by '-', which is how Claude Code names its project dir.
-func claudeProjectSlug(workdir string) string {
-	slug := strings.ReplaceAll(workdir, "/", "-")
-	return strings.ReplaceAll(slug, ".", "-")
-}
-
-func claudeDir(src Source) string {
-	return filepath.Join(src.Home, ".claude", "projects", claudeProjectSlug(src.Workdir))
-}
 
 // claudeLine is the subset of a JSONL record the reader uses.
 type claudeLine struct {
@@ -142,54 +129,23 @@ func eachLineAt(r io.Reader, max int, fn func(int64, []byte) bool) error {
 	}
 }
 
-// claudeFiles lists the session's transcript files, newest first.
-func claudeFiles(src Source) (paths []string, mod map[string]time.Time, err error) {
-	entries, err := os.ReadDir(claudeDir(src))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, nil
-		}
-		return nil, nil, err
-	}
-	mod = map[string]time.Time{}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		id := strings.TrimSuffix(e.Name(), ".jsonl")
-		paths = append(paths, id)
-		mod[id] = info.ModTime()
-	}
-	sort.Slice(paths, func(i, j int) bool {
-		if !mod[paths[i]].Equal(mod[paths[j]]) {
-			return mod[paths[i]].After(mod[paths[j]])
-		}
-		return paths[i] < paths[j]
-	})
-	return paths, mod, nil
-}
-
 // Threads lists one thread per file. Messages is always 0: counting would
 // mean a full scan of every file. Titles come from custom-title, ai-title or
 // summary records, else the first real user message, for the newest
 // claudeTitleScan threads only.
 func (claudeReader) Threads(ctx context.Context, src Source) ([]Thread, error) {
-	ids, mod, err := claudeFiles(src)
+	files, err := claudefiles.List(src.Home, src.Workdir)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Thread, 0, len(ids))
-	for i, id := range ids {
-		t := Thread{ID: id, Updated: mod[id]}
+	out := make([]Thread, 0, len(files))
+	for i, f := range files {
+		t := Thread{ID: f.ID, Updated: f.ModTime}
 		if i < claudeTitleScan {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			t.Title = claudeTitle(filepath.Join(claudeDir(src), id+".jsonl"))
+			t.Title = claudeTitle(f.Path)
 		}
 		out = append(out, t)
 	}
@@ -408,11 +364,11 @@ func ClaudeModel(src Source) (string, error) {
 // read (see tailScan): both are empty when no assistant reply is near
 // enough to the end.
 func ClaudeModelAndSpeed(src Source) (string, string, error) {
-	ids, _, err := claudeFiles(src)
-	if err != nil || len(ids) == 0 {
+	files, err := claudefiles.List(src.Home, src.Workdir)
+	if err != nil || len(files) == 0 {
 		return "", "", err
 	}
-	f, err := os.Open(filepath.Join(claudeDir(src), ids[0]+".jsonl"))
+	f, err := os.Open(files[0].Path)
 	if err != nil {
 		return "", "", err
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 const testWorkdir = "/work/proj.x"
@@ -198,7 +200,7 @@ func TestClaudeCommandRecordsAndSummaries(t *testing.T) {
 func TestClaudeModelReadsNewestRealAssistantModel(t *testing.T) {
 	home := t.TempDir()
 	src := Source{Instance: "i", Agent: "claude-code", Workdir: "/work/app", Home: home}
-	dir := claudeDir(src)
+	dir := claudefiles.Dirs(src.Home, src.Workdir)[0]
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +224,7 @@ func TestClaudeModelReadsNewestRealAssistantModel(t *testing.T) {
 func TestClaudeModelAndSpeed(t *testing.T) {
 	home := t.TempDir()
 	src := Source{Instance: "i", Agent: "claude-code", Workdir: "/work/app", Home: home}
-	dir := claudeDir(src)
+	dir := claudefiles.Dirs(src.Home, src.Workdir)[0]
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -235,5 +237,52 @@ func TestClaudeModelAndSpeed(t *testing.T) {
 	}
 	if m, sp, err := ClaudeModelAndSpeed(src); err != nil || m != "claude-opus-5-5" || sp != "fast" {
 		t.Fatalf("model/speed = %q/%q, %v; want claude-opus-5-5/fast", m, sp, err)
+	}
+}
+
+// AMUX-192: after a clear, a session whose folder is a link writes its new
+// chat under the real folder's name, while the old one stays under the
+// link's.
+func TestClaudeLinkedWorkdirFollowsTheNewChat(t *testing.T) {
+	root := t.TempDir()
+	real, link := filepath.Join(root, "real"), filepath.Join(root, "link")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	src := Source{Instance: "named", Agent: "claude-code", Workdir: link, Home: filepath.Join(root, "home")}
+	dirs := claudefiles.Dirs(src.Home, src.Workdir)
+	if len(dirs) != 2 {
+		t.Fatalf("Dirs = %v", dirs)
+	}
+	at := time.Now().Add(-time.Hour)
+	for i, id := range []string{"before", "after"} {
+		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dirs[i], id+".jsonl")
+		line := fmt.Sprintf(`{"type":"assistant","uuid":"u-%[1]s","message":{"id":"m-%[1]s","model":"mdl-%[1]s","content":[{"type":"text","text":"the chat %[1]s"}]}}`+"\n", id)
+		if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(time.Minute)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	threads, err := claudeReader{}.Threads(context.Background(), src)
+	if err != nil || len(threads) != 2 || threads[0].ID != "after" || threads[1].ID != "before" {
+		t.Fatalf("Threads = %+v, %v", threads, err)
+	}
+	for thread, want := range map[string]string{"": "the chat after", "after": "the chat after", "before": "the chat before"} {
+		page, err := claudeReader{}.Read(context.Background(), src, thread, "", 10)
+		if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != want {
+			t.Errorf("Read(%q) = %+v, %v", thread, page.Messages, err)
+		}
+	}
+	if m, err := ClaudeModel(src); err != nil || m != "mdl-after" {
+		t.Errorf("ClaudeModel = %q, %v", m, err)
 	}
 }

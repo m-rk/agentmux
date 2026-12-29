@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/m-rk/agentmux/daemon/internal/claudefiles"
 )
 
 func TestStripClaudeImages(t *testing.T) {
@@ -102,7 +104,7 @@ func claudeLongFixture(t *testing.T, n int) Source {
 func TestClaudeTailPagesMatchWholeFile(t *testing.T) {
 	const turns = 1000 // about 4 MB, four tail windows
 	src := claudeLongFixture(t, turns)
-	f, err := os.Open(filepath.Join(claudeDir(src), "sess-long.jsonl"))
+	f, err := os.Open(filepath.Join(claudefiles.Dirs(src.Home, src.Workdir)[0], "sess-long.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
