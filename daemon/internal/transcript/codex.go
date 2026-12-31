@@ -200,6 +200,46 @@ func codexMessages(r io.Reader, thread string) ([]codexMessage, error) {
 	return msgs, err
 }
 
+// codexRollout is the newest of thread's rollout files, or "" when it has
+// none. They are <home>/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl.
+// A host keeps thousands of them and every session list looks one up per
+// codex session, so this compares names directly, which costs far less than
+// a glob, and goes from the newest day back, stopping at the first match.
+func codexRollout(home, thread string) string {
+	return newestRollout(filepath.Join(home, ".codex", "sessions"), 3, "-"+thread+".jsonl")
+}
+
+// newestRollout looks for a rollout ending in suffix, depth folders below
+// dir. A folder that can't be read counts as empty.
+func newestRollout(dir string, depth int, suffix string) string {
+	d, err := os.Open(dir)
+	if err != nil {
+		return ""
+	}
+	names, _ := d.Readdirnames(-1)
+	d.Close()
+	if depth == 0 {
+		const prefix = "rollout-"
+		newest := ""
+		for _, n := range names {
+			if n > newest && len(n) >= len(prefix)+len(suffix) && strings.HasSuffix(n, suffix) && strings.HasPrefix(n, prefix) {
+				newest = n
+			}
+		}
+		if newest == "" {
+			return ""
+		}
+		return filepath.Join(dir, newest)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	for _, n := range names {
+		if p := newestRollout(filepath.Join(dir, n), depth-1, suffix); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
 // codexRolloutWindow is the first window codexModels reads from the end of
 // a rollout file, and codexRolloutMax the largest: a rollout runs to
 // hundreds of megabytes, and the newest page's runs are at its end.
@@ -223,12 +263,11 @@ func codexModels(home, thread string, msgs []codexMessage) map[codexTotalKey]str
 	if len(want) == 0 {
 		return nil
 	}
-	// <home>/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl
-	paths, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
-	if len(paths) == 0 {
+	path := codexRollout(home, thread)
+	if path == "" {
 		return nil
 	}
-	f, err := os.Open(paths[len(paths)-1])
+	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -300,11 +339,11 @@ func CodexRunning(ctx context.Context, src Source) (model, effort string) {
 	if len(threads) == 0 {
 		return "", ""
 	}
-	paths, _ := filepath.Glob(filepath.Join(src.Home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+threads[0].ID+".jsonl"))
-	if len(paths) == 0 {
+	path := codexRollout(src.Home, threads[0].ID)
+	if path == "" {
 		return "", ""
 	}
-	f, err := os.Open(paths[len(paths)-1])
+	f, err := os.Open(path)
 	if err != nil {
 		return "", ""
 	}

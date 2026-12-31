@@ -84,11 +84,39 @@ func TestOriginFromConfigLeavesHardCasesToGit(t *testing.T) {
 	if _, st := originFromConfig(repo); st != originAskGit {
 		t.Errorf("user insteadOf: %v", st)
 	}
-	// So does a per-worktree config.
+	// So does a per-worktree config that could change a remote, and only
+	// such a one.
 	t.Setenv("HOME", t.TempDir())
-	writeFile(t, filepath.Join(repo, ".git", "config.worktree"), "")
-	if _, st := originFromConfig(repo); st != originAskGit {
-		t.Errorf("config.worktree: %v", st)
+	for body, want := range map[string]originState{
+		"":                                      originFound,
+		"[core]\n\tsparseCheckout = true\n":     originFound,
+		"[Remote \"origin\"]\n\turl = z\n":      originAskGit,
+		"[include]\n\tpath = other\n":           originAskGit,
+		"[url \"https://x/\"]\n\tinsteadOf = y": originAskGit,
+	} {
+		writeFile(t, filepath.Join(repo, ".git", "config.worktree"), body)
+		if _, st := originFromConfig(repo); st != want {
+			t.Errorf("config.worktree %q: %v, want %v", body, st, want)
+		}
+	}
+}
+
+// git takes no notice of an empty .git directory and looks further up.
+func TestOriginFromConfigSkipsAnEmptyGitDir(t *testing.T) {
+	noRepoAbove(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	root := t.TempDir()
+	dir := filepath.Join(root, "sub")
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, st := originFromConfig(dir); st != originNone {
+		t.Errorf("nothing above it: %v", st)
+	}
+	writeFile(t, filepath.Join(root, ".git", "config"), originConfig)
+	if url, st := originFromConfig(dir); st != originFound || url != "git@example.com:alice/proj.git" {
+		t.Errorf("a repository above it: %q %v", url, st)
 	}
 }
 

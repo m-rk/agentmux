@@ -40,7 +40,13 @@ func originFromConfig(workdir string) (string, originState) {
 		}
 		common = c
 	}
-	if _, err := os.Stat(filepath.Join(gitDir, "config.worktree")); err == nil {
+	// A per-worktree config matters only if it could change a remote; most
+	// only hold sparse-checkout settings.
+	if b, err := os.ReadFile(filepath.Join(gitDir, "config.worktree")); err == nil {
+		if configRewrites(b) || bytes.Contains(bytes.ToLower(b), []byte("remote")) {
+			return "", originAskGit
+		}
+	} else if !os.IsNotExist(err) {
 		return "", originAskGit
 	}
 	config, err := os.ReadFile(filepath.Join(common, "config"))
@@ -74,7 +80,7 @@ func findGitDir(dir string) (string, bool) {
 	}
 	for {
 		p := filepath.Join(dir, ".git")
-		if info, err := os.Stat(p); err == nil {
+		if info, err := os.Stat(p); err == nil && !(info.IsDir() && emptyGitDir(p)) {
 			if info.IsDir() {
 				return p, true
 			}
@@ -98,6 +104,17 @@ func findGitDir(dir string) (string, bool) {
 		}
 		dir = parent
 	}
+}
+
+// emptyGitDir reports whether a .git directory has neither a HEAD nor a
+// config. That is no repository, and git looks further up past it.
+func emptyGitDir(p string) bool {
+	for _, f := range []string{"HEAD", "config"} {
+		if _, err := os.Lstat(filepath.Join(p, f)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }
 
 // userGitConfigs are the user's and the system's git config files.
