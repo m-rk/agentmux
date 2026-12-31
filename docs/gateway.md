@@ -773,6 +773,12 @@ minimal `PATH`. Without `-listen` the service looks up the tailnet address on
 each start, so it waits out tailscale coming up late (it exits and is
 restarted until `tailscale ip -4` answers).
 
+When it is told to stop, the gateway takes no new requests and gives the open
+ones up to 10 seconds to finish. Any still open then are cut off and the log
+says so. On Linux this needs `KillMode=mixed` in the unit, so that the
+commands a request runs aren't stopped with it; a unit written by an older
+version gets it when `gateway install` is run again.
+
 ## Trying it without a tailnet policy
 
 ```sh

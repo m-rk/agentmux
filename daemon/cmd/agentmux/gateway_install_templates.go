@@ -15,7 +15,9 @@ const (
 
 // Linux: runs as the operator user, not root. That user needs the agentmuxd
 // socket and `tailscale whois` (tailscale set --operator=USER); see
-// docs/gateway.md.
+// docs/gateway.md. KillMode=mixed sends the stop to the gateway alone, so the
+// commands its open requests run can finish too; whatever is left when it
+// exits is killed.
 const gatewayUnitTemplate = `[Unit]
 Description=agentmux gateway (tailnet API for this host's agent sessions)
 After=network-online.target agentmuxd.service tailscaled.service
@@ -27,6 +29,8 @@ User=%s
 ExecStart=%s
 Restart=always
 RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
 
 [Install]
 WantedBy=multi-user.target

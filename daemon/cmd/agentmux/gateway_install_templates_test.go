@@ -12,6 +12,8 @@ func TestRenderGatewayUnit(t *testing.T) {
 		"User=ubuntu",
 		"ExecStart=/usr/local/bin/agentmux gateway run -capability example.com/cap/agentmux-gateway -listen 100.64.0.1:4288 -tailscale /usr/bin/tailscale\n",
 		"Restart=always",
+		"\nKillMode=mixed\n",
+		"\nTimeoutStopSec=15\n", // over gatewayStopWait
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit missing %q:\n%s", want, unit)

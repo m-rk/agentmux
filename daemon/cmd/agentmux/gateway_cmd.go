@@ -31,6 +31,10 @@ const (
 	// loopbackTestPrincipal is the principal of every request in
 	// -insecure-test-grants mode.
 	loopbackTestPrincipal = "loopback-test"
+	// gatewayStopWait is how long a stop waits for open requests. It stays
+	// under the service managers' own limits: gatewayUnitTemplate's
+	// TimeoutStopSec, and launchd's default of 20 seconds.
+	gatewayStopWait = 10 * time.Second
 )
 
 const gatewayUsage = `usage: agentmux gateway run -capability NAME [-listen ADDR] [-socket PATH] [-tailscale PATH]
@@ -127,20 +131,36 @@ func runGatewayRun(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-	}()
 	if *testGrants != "" {
 		logger.Printf("gateway: listening on %s (test grants)", ln.Addr())
 	} else {
 		logger.Printf("gateway: listening on %s (capability %s)", ln.Addr(), *capability)
 	}
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveGateway(ctx, srv, ln, gatewayStopWait, logger); err != nil {
 		log.Fatalf("gateway run: %v", err)
 	}
+}
+
+// serveGateway serves until ctx ends, then takes no new requests and returns
+// once the open ones are answered, or after wait whatever they are doing.
+func serveGateway(ctx context.Context, srv *http.Server, ln net.Listener, wait time.Duration, logger *log.Logger) error {
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	// Serve returns as soon as Shutdown is called; Shutdown is what waits.
+	limit, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	err := srv.Shutdown(limit)
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Printf("gateway: stopping with requests still open after %s", wait)
+		srv.Close()
+		return nil
+	}
+	return err
 }
 
 // parseRate reads "N/min" or "N" (per minute) into a Limit. 0 turns it off.
