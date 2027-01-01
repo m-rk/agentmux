@@ -72,6 +72,7 @@ func runGatewayRun(args []string) {
 	rate := fs.String("rate", "300/min", "sustained rate per caller for every other operation, N/min (0 turns the limit off)")
 	burst := fs.Int("burst", gateway.DefaultOtherLimit.Burst, "burst per caller for every other operation")
 	jobs := fs.String("jobs", gateway.DefaultJobSettingsPath(), "settings that name the one machine allowed to fetch and report approved jobs; no file means jobs are off")
+	pictures := fs.String("pictures", gateway.DefaultPictureSettingsPath(), "settings that name the one machine allowed to fetch pages to draw and send the pictures back; no file means pictures are off")
 	testGrants := fs.String("insecure-test-grants", "", "FILE of grants (JSON array); serve loopback only and treat every request as principal "+loopbackTestPrincipal+" with these grants, skipping tailscale whois. For trying the gateway without a tailnet policy; never use in service")
 	fs.Parse(args)
 
@@ -124,7 +125,8 @@ func runGatewayRun(args []string) {
 		SendLimit:  &sendLimit,
 		OtherLimit: &otherLimit,
 
-		JobSettings: *jobs,
+		JobSettings:     *jobs,
+		PictureSettings: *pictures,
 	})
 	// No write timeout: a send may wait out a busy session for minutes.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}

@@ -96,48 +96,68 @@ func LoadJobSettings(path string) (*JobSettings, error) {
 	return &js, nil
 }
 
-// jobOp serves job-next and job-report. The caller needs a grant naming the op
+// commandOps is a pair of operations handed to one command: what they are
+// called, where their settings are, and limits no other operation shares.
+type commandOps struct {
+	one, many string // "job", "jobs"
+	settings  string
+	limiter   *limiter
+	slots     chan struct{}
+	timeout   time.Duration
+	contract  int
+	maxBody   int64
+	maxReply  int
+}
+
+func (s *Server) jobOps(op string) commandOps {
+	c := commandOps{
+		one: "job", many: "jobs", settings: s.jobSettings, limiter: s.jobs, slots: s.jobSlots,
+		timeout: s.jobTimeout, contract: gatewayapi.JobContract, maxBody: maxJobNextBody, maxReply: maxJobReply,
+	}
+	if op == gatewayapi.OpJobReport {
+		c.maxBody = maxJobReportBody
+	}
+	return c
+}
+
+// commandOp serves the operations in c. The caller needs a grant naming the op
 // and must be the machine in the settings, by name and by node ID. Its body is
 // handed to the command unread. The settings are read on every request, so
 // turning this on or off needs no restart.
 //
 // A caller drops a report on some refusals, so anything that may come right by
 // itself is "unavailable" (503): keep it and try again.
-func (s *Server) jobOp(w http.ResponseWriter, r *http.Request, a *access, id Identity, op string) {
+func (s *Server) commandOp(w http.ResponseWriter, r *http.Request, a *access, id Identity, op string, c commandOps) {
 	unavailable := func(detail string) {
 		s.refuse(w, a, http.StatusServiceUnavailable, safesend.ReasonUnavailable, detail)
 	}
-	if !s.jobs.allow(a.principal) {
-		s.rateLimited(w, a, s.jobs.limit)
+	if !c.limiter.allow(a.principal) {
+		s.rateLimited(w, a, c.limiter.limit)
 		return
 	}
 	if !opAllowed(id.Grants, op) {
 		s.refuse(w, a, http.StatusForbidden, safesend.ReasonForbidden, op+" is not permitted")
 		return
 	}
-	js, err := LoadJobSettings(s.jobSettings)
+	js, err := LoadJobSettings(c.settings)
 	if err != nil {
-		s.logger.Printf("gateway: job settings: %v", err)
-		unavailable("the job settings on this host can't be used")
+		s.logger.Printf("gateway: %s settings: %v", c.one, err)
+		unavailable("the " + c.one + " settings on this host can't be used")
 		return
 	}
 	if js == nil {
-		unavailable("jobs are not turned on")
+		unavailable(c.many + " are not turned on")
 		return
 	}
 	if a.principal != js.Machine.Name || id.NodeID != js.Machine.NodeID {
-		s.refuse(w, a, http.StatusForbidden, safesend.ReasonForbidden, "caller is not the machine jobs are set up for")
+		s.refuse(w, a, http.StatusForbidden, safesend.ReasonForbidden, "caller is not the machine "+c.many+" are set up for")
 		return
 	}
 
-	limit := int64(maxJobNextBody)
-	if op == gatewayapi.OpJobReport {
-		limit = maxJobReportBody
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, c.maxBody))
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
-		s.refuse(w, a, http.StatusRequestEntityTooLarge, safesend.ReasonInvalid, fmt.Sprintf("request body is over %d bytes", limit))
+		s.refuse(w, a, http.StatusRequestEntityTooLarge, safesend.ReasonInvalid, fmt.Sprintf("request body is over %d bytes", c.maxBody))
 		return
 	}
 	if err != nil {
@@ -150,19 +170,19 @@ func (s *Server) jobOp(w http.ResponseWriter, r *http.Request, a *access, id Ide
 	}
 
 	select {
-	case s.jobSlots <- struct{}{}:
-		defer func() { <-s.jobSlots }()
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
 	default:
-		unavailable("too many job requests at once")
+		unavailable("too many " + c.one + " requests at once")
 		return
 	}
 	// A caller that hangs up doesn't cut the command off halfway.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.jobTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), c.timeout)
 	defer cancel()
-	res, err := runJobCommand(ctx, js, op, body)
+	res, err := runJobCommand(ctx, js, op, body, c.contract, c.maxReply)
 	if err != nil {
 		s.logger.Printf("gateway: %s command: %v", op, err)
-		unavailable("the job command gave no usable answer")
+		unavailable("the " + c.one + " command gave no usable answer")
 		return
 	}
 	if res.Status == "refused" {
@@ -202,19 +222,19 @@ type jobCommandResponse struct {
 // runJobCommand runs the settings' command with the request on stdin. Nothing
 // from the request is in its arguments. An error is any answer but a well
 // formed ok or refused, and never quotes what the command printed.
-func runJobCommand(ctx context.Context, js *JobSettings, op string, body []byte) (jobCommandResponse, error) {
+func runJobCommand(ctx context.Context, js *JobSettings, op string, body []byte, contract, maxReply int) (jobCommandResponse, error) {
 	var none jobCommandResponse
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(jobCommandRequest{
-		Contract: gatewayapi.JobContract, Request: op,
+		Contract: contract, Request: op,
 		Machine: gatewayapi.JobMachine{Name: js.Machine.Name, NodeID: js.Machine.NodeID},
 		Body:    body,
 	}); err != nil {
 		return none, err
 	}
-	out := &cappedBuffer{limit: maxJobReply}
+	out := &cappedBuffer{limit: maxReply}
 	cmd := exec.CommandContext(ctx, js.Command[0], js.Command[1:]...)
 	cmd.Stdin, cmd.Stdout = &in, out
 	// Its own process group, so a timeout also stops what it started.
@@ -224,7 +244,7 @@ func runJobCommand(ctx context.Context, js *JobSettings, op string, body []byte)
 	err := cmd.Run()
 	switch {
 	case out.over:
-		return none, fmt.Errorf("answer is over %d bytes", maxJobReply)
+		return none, fmt.Errorf("answer is over %d bytes", maxReply)
 	case ctx.Err() != nil:
 		return none, errors.New("no answer in time")
 	case err != nil:

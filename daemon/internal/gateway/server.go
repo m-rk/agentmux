@@ -62,8 +62,10 @@ type Config struct {
 	// JobSettings is the file that turns the job operations on (see
 	// LoadJobSettings). Empty leaves them off.
 	JobSettings string
-	WhoisTTL    time.Duration // 0 means WhoisTTL
-	Now         func() time.Time
+	// PictureSettings is the same for the picture operations.
+	PictureSettings string
+	WhoisTTL        time.Duration // 0 means WhoisTTL
+	Now             func() time.Time
 }
 
 // Server is the gateway's http.Handler.
@@ -79,6 +81,10 @@ type Server struct {
 	jobSettings string
 	jobSlots    chan struct{}
 	jobTimeout  time.Duration
+
+	pictures        *limiter
+	pictureSettings string
+	pictureSlots    chan struct{}
 }
 
 // New builds a Server from cfg.
@@ -114,6 +120,10 @@ func New(cfg Config) *Server {
 		jobSettings: cfg.JobSettings,
 		jobSlots:    make(chan struct{}, maxJobCommands),
 		jobTimeout:  jobTimeout,
+
+		pictures:        newLimiter(DefaultPictureLimit, now),
+		pictureSettings: cfg.PictureSettings,
+		pictureSlots:    make(chan struct{}, maxPictureCommands),
 	}
 }
 
@@ -158,7 +168,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, a *access) {
 	}
 
 	id, err := s.whois.lookup(r.Context(), r.RemoteAddr)
-	if err != nil && gatewayapi.IsJobOp(op) {
+	if err != nil && (gatewayapi.IsJobOp(op) || gatewayapi.IsPictureOp(op)) {
 		// Still refused, but the caller should keep its report.
 		s.refuse(w, a, http.StatusServiceUnavailable, safesend.ReasonUnavailable, "the caller could not be looked up")
 		return
@@ -178,7 +188,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, a *access) {
 	}
 
 	if gatewayapi.IsJobOp(op) {
-		s.jobOp(w, r, a, id, op)
+		s.commandOp(w, r, a, id, op, s.jobOps(op))
+		return
+	}
+	if gatewayapi.IsPictureOp(op) {
+		s.commandOp(w, r, a, id, op, s.pictureOps())
 		return
 	}
 

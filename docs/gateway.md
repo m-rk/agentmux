@@ -72,7 +72,7 @@ Each entry of the array is a grant object:
 
 | field      | meaning |
 |------------|---------|
-| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `selfupdate-check`, `runners`, `job-next`, `job-report` |
+| `ops`      | any of `list`, `status`, `threads`, `read`, `send`, `create`, `template-add`, `run`, `stop`, `retire`, `gc`, `events`, `ship-publish`, `versions`, `selfupdate-log`, `selfupdate-check`, `runners`, `job-next`, `job-report`, `picture-next`, `picture-report` |
 | `sessions` | `path.Match` patterns over `<instance>@<host>`; `*` does not match `/` |
 
 Entries add up: a call is allowed if any one entry allows it. There is no
@@ -730,6 +730,48 @@ although the machine never saw the answer. The two requests share their own
 limit of 60 a minute (burst 10). The log never has a request's body or the
 command's output.
 
+## Pictures drawn on another machine
+
+`picture-next` and `picture-report` let one other machine fetch pages to draw
+from this host and send the pictures back. They work exactly as
+[`job-next` and `job-report`](#jobs-for-another-machine) do: the machine always
+asks, one command of yours gets the request unread and decides everything else,
+and its answer goes back as it came. They differ in this:
+
+| | jobs | pictures |
+|---|---|---|
+| settings | `gateway-jobs.yaml` | `~/.config/agentmux/gateway-pictures.yaml` |
+| largest request body | 4 KiB, and 128 KiB for a report | 1.5 MiB for either |
+| most the command may print | 64 KiB | 1.5 MiB, its `status` wrapper included |
+| requests a minute | 60 (burst 10) | 240 (burst 20) |
+| commands at once | 2 | 2 of their own |
+
+Files go in pieces: 1 MiB in base64 fits, with about 170 KB left for the fields
+around it. Nothing is shared with the jobs or any other op, so pictures never
+use up another op's allowance. `contract` is a number of their own too.
+
+To turn them on, write the settings file, with the same fields and the same
+`chmod 600` as for jobs:
+
+```yaml
+machine:
+  name: mac-one
+  node_id: nEXAMPLE1CNTRL
+command: [/usr/local/bin/picture-desk, gateway]
+```
+
+and grant them in an entry of their own:
+
+```json
+{"ops": ["picture-next", "picture-report"], "sessions": ["*@*"]}
+```
+
+To turn them off, remove the file. Neither needs a restart. While they are off,
+both get 503 `unavailable`. A gateway from before they existed answers 404.
+
+The gateway keeps nothing between requests, so the command has to put the
+pieces in order, notice a repeated one, and hold any limit on a whole page.
+
 ## Running it
 
 ```sh
@@ -747,6 +789,7 @@ Flags:
 | `-send-rate N/min`, `-send-burst N` | 30/min, 10 | per principal; `0` turns the limit off |
 | `-rate N/min`, `-burst N` | 300/min, 60 | per principal, all other ops |
 | `-jobs FILE` | `~/.config/agentmux/gateway-jobs.yaml` | see [Jobs for another machine](#jobs-for-another-machine); no file means off |
+| `-pictures FILE` | `~/.config/agentmux/gateway-pictures.yaml` | see [Pictures drawn on another machine](#pictures-drawn-on-another-machine); no file means off |
 | `-insecure-test-grants FILE` | off | see below |
 
 The process needs the `agentmuxd` socket and the ability to run
