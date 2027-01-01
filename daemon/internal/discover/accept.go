@@ -17,8 +17,9 @@ import (
 // ids; "all" takes every one. Entries are edited in the YAML tree, so
 // comments and hand-written entries stay as they were: an add appends an
 // entry, a retire sets its unavailable field, a restore clears it.
-// Nothing is ever deleted. The result is validated before it is
-// returned.
+// Nothing is ever deleted. A model the config didn't have, with no record
+// of whether its provider trains on prompts, is added turned off. The
+// result is validated before it is returned.
 func Accept(src []byte, rep Report, ids []string) ([]byte, []Proposal, error) {
 	chosen, models, err := chooseAll(rep, ids)
 	if err != nil {
@@ -85,8 +86,26 @@ func Accept(src []byte, rep Report, ids []string) ([]byte, []Proposal, error) {
 	if err := applyModels(doc.Content[0], models); err != nil {
 		return nil, nil, err
 	}
+	before, err := catalogue.Parse(src)
+	if err != nil {
+		return nil, nil, err
+	}
+	off, err := turnOffUnrecorded(doc.Content[0], before, chosen, models)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, p := range chosen {
+		if p.Kind == KindAdd {
+			prov, name := offeringModelID(*p.Offering)
+			chosen[i].TrainingUnknown = off[prov+"/"+name]
+		}
+	}
 	for _, m := range models {
-		chosen = append(chosen, Proposal{ID: m.ID, Kind: m.Kind})
+		p := Proposal{ID: m.ID, Kind: m.Kind}
+		for _, mc := range m.Models {
+			p.TrainingUnknown = p.TrainingUnknown || off[mc.ID()]
+		}
+		chosen = append(chosen, p)
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -273,6 +292,112 @@ func pickModel(mps []ModelProposal, id string) (ModelProposal, bool) {
 	return ModelProposal{}, false
 }
 
+// comesInOff says whether accepting provider/model adds it turned off: cfg
+// doesn't have it, neither as a model nor through an offering, and nobody has
+// recorded whether its provider trains on prompts. entry is the provider
+// entry that comes with it, if any.
+func comesInOff(cfg catalogue.Config, entry *catalogue.ProviderConfig, provider, model string) bool {
+	if provider == "" || modelConfigured(cfg, provider+"/"+model) {
+		return false
+	}
+	for _, o := range cfg.Offerings {
+		if p, m := offeringModelID(o); p == provider && m == model {
+			return false
+		}
+	}
+	for _, p := range cfg.Providers {
+		if p.ID == provider {
+			return p.Trains(model) == nil
+		}
+	}
+	return entry == nil || entry.Trains(model) == nil
+}
+
+// turnOffUnrecorded sets enabled: false on each model just added that
+// comesInOff, and returns their ids. An added offering names its model but
+// has no off setting of its own, so its model gets an entry to hold it.
+func turnOffUnrecorded(root *yaml.Node, before catalogue.Config, chosen []Proposal, mps []ModelProposal) (map[string]bool, error) {
+	off := map[string]bool{}
+	entries := func(key string) *yaml.Node {
+		n := mapValue(root, key)
+		if n == nil {
+			n = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, n)
+		}
+		n.Style = 0
+		return n
+	}
+	turnOff := func(id string) bool {
+		for _, e := range entries("models").Content {
+			p, m := mapValue(e, "provider"), mapValue(e, "model")
+			if p == nil || m == nil || p.Value+"/"+m.Value != id {
+				continue
+			}
+			if mapValue(e, "enabled") == nil {
+				e.Content = append(e.Content,
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "enabled"},
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
+			}
+			off[id] = true
+			return true
+		}
+		return false
+	}
+	for _, mp := range mps {
+		for _, m := range mp.Models {
+			if comesInOff(before, mp.ProviderEntry, m.Provider, m.Model) {
+				turnOff(m.ID())
+			}
+		}
+	}
+	for _, p := range chosen {
+		if p.Kind != KindAdd {
+			continue
+		}
+		o := p.Offering
+		prov, name := offeringModelID(*o)
+		if !comesInOff(before, nil, prov, name) || turnOff(prov+"/"+name) {
+			continue
+		}
+		hosts := o.Hosts
+		if len(hosts) == 0 {
+			hosts = p.Hosts
+		}
+		no := false
+		var n yaml.Node
+		if err := n.Encode(catalogue.ModelConfig{Provider: prov, Model: name, Label: o.Label, Family: o.Family, Version: o.Version,
+			Efforts: o.Efforts, Speeds: o.Speeds, Tier: o.Tier, Enabled: &no, Hosts: hosts,
+			Runners: []catalogue.ModelRoute{{Runner: o.Runner, Model: o.Model}}}); err != nil {
+			return nil, err
+		}
+		models := entries("models")
+		models.Content = append(models.Content, &n)
+		off[prov+"/"+name] = true
+		// Its own sign-in's plan pays, as it did for the offering alone.
+		if (prov == catalogue.UsageClaude || prov == catalogue.UsageChatGPT) && !providerConfigured(before, prov) {
+			if err := addProvider(entries("providers"), catalogue.ProviderConfig{ID: prov, Billing: catalogue.BillingSubscription}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return off, nil
+}
+
+// addProvider adds a provider entry, unless the list has one by that id.
+func addProvider(provs *yaml.Node, p catalogue.ProviderConfig) error {
+	for _, e := range provs.Content {
+		if v := mapValue(e, "id"); v != nil && v.Value == p.ID {
+			return nil
+		}
+	}
+	var n yaml.Node
+	if err := n.Encode(p); err != nil {
+		return err
+	}
+	provs.Content = append(provs.Content, &n)
+	return nil
+}
+
 // applyModels adds model batches (their provider entries, new models, and
 // new runners of models already there) and marks retired models
 // unavailable, in the YAML tree.
@@ -302,19 +427,8 @@ func applyModels(root *yaml.Node, mps []ModelProposal) error {
 		switch mp.Kind {
 		case KindModels:
 			if mp.ProviderEntry != nil {
-				provs := seq("providers")
-				exists := false
-				for _, e := range provs.Content {
-					if v := mapValue(e, "id"); v != nil && v.Value == mp.ProviderEntry.ID {
-						exists = true
-					}
-				}
-				if !exists {
-					var n yaml.Node
-					if err := n.Encode(mp.ProviderEntry); err != nil {
-						return err
-					}
-					provs.Content = append(provs.Content, &n)
+				if err := addProvider(seq("providers"), *mp.ProviderEntry); err != nil {
+					return err
 				}
 			}
 			models := seq("models")

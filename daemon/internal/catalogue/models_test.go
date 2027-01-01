@@ -132,7 +132,7 @@ func TestBuildModelsProviderFirst(t *testing.T) {
 			subco = &cat.Providers[i]
 		}
 	}
-	if subco == nil || subco.Label != "Sub Co" || strings.Join(subco.Runners, ",") != "amp,opencode" || !subco.TrainsOnPrompts {
+	if subco == nil || subco.Label != "Sub Co" || strings.Join(subco.Runners, ",") != "amp,opencode" || subco.TrainsOnPrompts == nil || !*subco.TrainsOnPrompts {
 		t.Errorf("providers: %+v", cat.Providers)
 	}
 }

@@ -45,7 +45,11 @@ type ModelProposal struct {
 	Guessed       string                    `json:"guessed,omitempty"`
 	// Models are new models, or known ones with a runner to add.
 	Models []catalogue.ModelConfig `json:"models,omitempty"`
-	Reason string                  `json:"reason"`
+	// TrainingUnknown are the ids in Models whose training nobody has
+	// recorded, so accepting them adds them turned off. It is beside the
+	// models, not in them: callers tell proposals apart by a model's JSON.
+	TrainingUnknown []string `json:"training_unknown,omitempty"`
+	Reason          string   `json:"reason"`
 }
 
 // found is one model as one runner lists it.
@@ -301,6 +305,14 @@ func RunModels(ctx context.Context, env ModelEnv, cfg catalogue.Config, st *Test
 			continue
 		}
 		mp.Reason = fmt.Sprintf("%d model(s) from %s", len(mp.Models), p)
+		for _, m := range mp.Models {
+			if comesInOff(cfg, mp.ProviderEntry, m.Provider, m.Model) {
+				mp.TrainingUnknown = append(mp.TrainingUnknown, m.ID())
+			}
+		}
+		if n := len(mp.TrainingUnknown); n > 0 {
+			mp.Reason += fmt.Sprintf("; %d come(s) in off: %s", n, catalogue.NoTrainingRecord)
+		}
 		if refused[p] != "" {
 			mp.Reason += "; more wait for a test until its sign-in on " + refused[p] + " is fixed"
 		}

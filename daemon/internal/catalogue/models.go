@@ -43,6 +43,10 @@ type ProviderConfig struct {
 	// TrainsOnPrompts lists model-name patterns (path.Match globs, such
 	// as "*-free") whose prompts the provider trains on; "*" is all.
 	TrainsOnPrompts []string `yaml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
+	// DoesNotTrain lists the patterns of models the provider says it does
+	// not train on. A model in neither list has no record: unknown, never
+	// no. One in both trains.
+	DoesNotTrain []string `yaml:"does_not_train,omitempty" json:"does_not_train,omitempty"`
 	// HostedIn is where the provider says its models are served.
 	HostedIn string `yaml:"hosted_in,omitempty" json:"hosted_in,omitempty"`
 	// AmpConnection is the Amp connection type (amp config
@@ -95,11 +99,14 @@ func (m ModelConfig) ID() string { return m.Provider + "/" + m.Model }
 
 // ProviderInfo is a provider in the catalogue JSON.
 type ProviderInfo struct {
-	ID              string `json:"id"`
-	Label           string `json:"label"`
-	Usage           string `json:"usage"`
-	Billing         string `json:"billing"`
-	TrainsOnPrompts bool   `json:"trains_on_prompts"`
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Usage   string `json:"usage"`
+	Billing string `json:"billing"`
+	// TrainsOnPrompts is true when the provider trains on any of its models'
+	// prompts, false when it is recorded as training on none of those listed
+	// here, and null when that isn't known.
+	TrainsOnPrompts *bool  `json:"trains_on_prompts"`
 	HostedIn        string `json:"hosted_in,omitempty"`
 	// Runners are the runners through which its models are reached.
 	Runners []string `json:"runners"`
@@ -145,8 +152,9 @@ type Model struct {
 	Tier        string   `json:"tier,omitempty"`
 	Usage       string   `json:"usage"`
 	Billing     string   `json:"billing"`
-	// TrainsOnPrompts: the provider trains on what is sent to it.
-	TrainsOnPrompts bool   `json:"trains_on_prompts"`
+	// TrainsOnPrompts: the provider trains on what is sent to it. Null when
+	// nobody has recorded whether it does.
+	TrainsOnPrompts *bool  `json:"trains_on_prompts"`
 	HostedIn        string `json:"hosted_in,omitempty"`
 	// Enabled is false when the model is off; OffReason says why.
 	Enabled   bool   `json:"enabled"`
@@ -200,9 +208,11 @@ func validateModels(c Config) error {
 		default:
 			return fmt.Errorf("catalogue: provider %q: billing must be subscription or per-use", p.ID)
 		}
-		for _, pat := range p.TrainsOnPrompts {
-			if _, err := path.Match(pat, ""); err != nil {
-				return fmt.Errorf("catalogue: provider %q: bad trains_on_prompts pattern %q", p.ID, pat)
+		for field, pats := range map[string][]string{"trains_on_prompts": p.TrainsOnPrompts, "does_not_train": p.DoesNotTrain} {
+			for _, pat := range pats {
+				if _, err := path.Match(pat, ""); err != nil {
+					return fmt.Errorf("catalogue: provider %q: bad %s pattern %q", p.ID, field, pat)
+				}
 			}
 		}
 	}
@@ -336,7 +346,7 @@ func modelFrom(mc ModelConfig, pc ProviderConfig, reports map[string]HostReport,
 		Family: mc.Family, Version: mc.Version, ReleaseDate: mc.ReleaseDate,
 		Efforts: mc.Efforts, Speeds: mc.Speeds, Tier: mc.Tier,
 		Usage: pc.Usage, Billing: pc.Billing, HostedIn: pc.HostedIn,
-		TrainsOnPrompts: trainsOn(pc, mc.Model), Test: TestUntested,
+		TrainsOnPrompts: pc.Trains(mc.Model), Test: TestUntested,
 	}
 	if m.Label == "" {
 		m.Label = mc.Model
@@ -373,11 +383,16 @@ func modelFrom(mc ModelConfig, pc ProviderConfig, reports map[string]HostReport,
 
 // enabled decides whether a model is on: an explicit setting wins;
 // otherwise a model that bills per use (or whose payer nobody can say) or
-// whose provider trains on prompts stays off until turned on.
+// whose provider trains on prompts stays off until turned on. One with no
+// record of training is on here, as it was before records told no from
+// unknown; `models accept` is what adds such a model turned off.
 func enabled(mc ModelConfig, m Model) (bool, string) {
 	if mc.Enabled != nil {
 		if *mc.Enabled {
 			return true, ""
+		}
+		if m.TrainsOnPrompts == nil {
+			return false, "turned off; " + NoTrainingRecord
 		}
 		return false, "turned off"
 	}
@@ -386,15 +401,33 @@ func enabled(mc ModelConfig, m Model) (bool, string) {
 		return false, "bills per use; off until turned on"
 	case m.Billing == BillingUnknown:
 		return false, "who pays for it is unknown, so it counts as per use; off until turned on"
-	case m.TrainsOnPrompts:
+	case m.TrainsOnPrompts != nil && *m.TrainsOnPrompts:
 		return false, "the provider trains on prompts; off until turned on"
 	}
 	return true, ""
 }
 
-func trainsOn(pc ProviderConfig, model string) bool {
-	for _, pat := range pc.TrainsOnPrompts {
-		if ok, _ := path.Match(pat, model); ok {
+// NoTrainingRecord says in words what a nil Trains means.
+const NoTrainingRecord = "nobody has recorded whether the provider trains on prompts"
+
+// Trains says whether the provider trains on model's prompts, or nil when
+// that isn't recorded.
+func (pc ProviderConfig) Trains(model string) *bool {
+	yes, no := true, false
+	switch {
+	case matchesAny(pc.TrainsOnPrompts, model):
+		return &yes
+	case matchesAny(pc.DoesNotTrain, model):
+		return &no
+	}
+	return nil
+}
+
+// matchesAny: "*" is every model, those with a slash in their name too,
+// which path.Match leaves out.
+func matchesAny(pats []string, model string) bool {
+	for _, pat := range pats {
+		if ok, _ := path.Match(pat, model); ok || pat == "*" {
 			return true
 		}
 	}
@@ -487,13 +520,20 @@ func providerInfos(models []Model, provCfg map[string]ProviderConfig) []Provider
 		p, ok := byID[m.Provider]
 		if !ok {
 			pc := provCfg[m.Provider]
-			p = &ProviderInfo{ID: m.Provider, Label: pc.Label, Usage: m.Usage, Billing: m.Billing, HostedIn: pc.HostedIn,
-				TrainsOnPrompts: len(pc.TrainsOnPrompts) > 0}
+			no := false
+			p = &ProviderInfo{ID: m.Provider, Label: pc.Label, Usage: m.Usage, Billing: m.Billing, HostedIn: pc.HostedIn, TrainsOnPrompts: &no}
+			if len(pc.TrainsOnPrompts) > 0 {
+				yes := true
+				p.TrainsOnPrompts = &yes
+			}
 			if p.Label == "" {
 				p.Label = m.Provider
 			}
 			byID[m.Provider] = p
 			order = append(order, m.Provider)
+		}
+		if m.TrainsOnPrompts == nil && p.TrainsOnPrompts != nil && !*p.TrainsOnPrompts {
+			p.TrainsOnPrompts = nil
 		}
 		for _, r := range m.Runners {
 			if !containsString(p.Runners, r.Runner) {

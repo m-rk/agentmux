@@ -117,6 +117,10 @@ func printModels(cat catalogue.Catalogue) {
 		if !m.Enabled {
 			state = "off: " + m.OffReason
 		}
+		training := "not known"
+		if m.TrainsOnPrompts != nil {
+			training = map[bool]string{true: "yes", false: "no"}[*m.TrainsOnPrompts]
+		}
 		older := ""
 		if m.Older {
 			older = " (older)"
@@ -131,7 +135,7 @@ func printModels(cat catalogue.Catalogue) {
 				if !a.Available {
 					status = "unavailable: " + a.Reason
 				}
-				fmt.Printf("model\t%s%s\t%s%s\tusage %s\t%s\t%s\ttest %s\t%s\t%s\n", m.ID, older, r.Runner, def, m.Usage, m.Billing, state, m.Test, a.Host, status)
+				fmt.Printf("model\t%s%s\t%s%s\tusage %s\t%s\t%s\ttest %s\t%s\t%s\ttrains on prompts: %s\n", m.ID, older, r.Runner, def, m.Usage, m.Billing, state, m.Test, a.Host, status, training)
 			}
 		}
 	}

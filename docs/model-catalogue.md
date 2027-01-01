@@ -117,6 +117,11 @@ billed by whichever connected provider serves it.
   (by release date, else version). Pickers can fold these away.
 - `billing`: `subscription`, `per-use` or `unknown` (nobody could say who
   pays, so it counts as per use).
+- `trains_on_prompts`: `true`, `false`, or `null` when nobody has recorded
+  whether the provider trains on what it is sent. Read `null` as not known,
+  never as no. A provider's own value is `true` when it trains on any of its
+  models' prompts, and `false` only when it is recorded as training on none
+  of its models here.
 - `enabled` false with `off_reason`: turned off by hand, or by default
   because the model bills per use (or `unknown`) or its provider trains on
   prompts. Such models stay off until turned on in config.
@@ -140,6 +145,7 @@ providers:
   - id: subco
     billing: subscription          # or per-use; omitted is unknown
     trains_on_prompts: ["*-free"]  # model-name globs; "*" is all
+    does_not_train: ["example-*"]  # models the provider says it doesn't train on
     hosted_in: somewhere
     amp_connection: model_provider_subco  # the Amp connection type it serves through
 models:
@@ -152,6 +158,23 @@ models:
       - {runner: opencode, model: subco/example-2}
       - {runner: amp, model: example-lab/example-2, default: true, efforts: [high, max]}
 ```
+
+### Training on prompts
+
+No runner's model list says whether a provider trains on prompts, so a person
+records it from the provider's own terms: `trains_on_prompts` for the models
+it trains on, `does_not_train` for those it says it doesn't. A model in both
+trains. A model in neither has no record and shows as not known.
+
+`models accept` adds a new model with no record turned off
+(`enabled: false`), whichever way it comes in, and says so; `models discover`
+says so first. In the proposals file, a batch lists those models in
+`training_unknown`, and a single proposal has `training_unknown: true`. To
+turn one on, set `enabled: true`, or remove `enabled` once its record says
+`does_not_train`.
+
+A model already in the config, listed as a model or through an offering,
+stays as it is. So does one that only gains a runner.
 
 ### Discovering models
 

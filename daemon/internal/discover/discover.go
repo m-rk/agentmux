@@ -45,6 +45,9 @@ type Proposal struct {
 	// Guessed names fields set without a sibling entry to copy them
 	// from, so worth a look before accepting.
 	Guessed []string `json:"guessed,omitempty"`
+	// TrainingUnknown: nobody has recorded whether the provider trains on
+	// this new model's prompts, so accepting it adds it turned off.
+	TrainingUnknown bool `json:"training_unknown,omitempty"`
 }
 
 // Seen is a model found but not proposed, and why.
@@ -242,6 +245,10 @@ func Run(ctx context.Context, env Env, cfg catalogue.Config, prev Report) Report
 			p.Offering.ID = p.ID
 			p.Hosts = p.Offering.Hosts
 			ids[p.ID] = true
+			if prov, name := offeringModelID(*p.Offering); comesInOff(cfg, nil, prov, name) {
+				p.TrainingUnknown = true
+				p.Reason += "; comes in off: " + catalogue.NoTrainingRecord
+			}
 		}
 		rep.Proposals = append(rep.Proposals, p)
 	}

@@ -292,7 +292,8 @@ func TestAcceptEditsInPlace(t *testing.T) {
 		if o.ID == "codex-mdl-5-old" && (o.Availability[0].Available || !strings.Contains(o.Availability[0].Reason, "no longer lists")) {
 			t.Errorf("retired entry: %+v", o.Availability)
 		}
-		if o.ID == "codex-mdl-6-1-sun" && !o.Availability[0].Available {
+		// Nobody recorded whether its provider trains, so it comes in off.
+		if o.ID == "codex-mdl-6-1-sun" && (o.Availability[0].Available || !strings.Contains(o.Availability[0].Reason, catalogue.NoTrainingRecord)) {
 			t.Errorf("added entry: %+v", o.Availability)
 		}
 	}

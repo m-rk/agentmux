@@ -185,7 +185,21 @@ func Build(c Config, reports map[string]HostReport, localName string, tests map[
 	if cat.Providers == nil {
 		cat.Providers = []ProviderInfo{}
 	}
+	// An entry whose model was turned off by hand, or added turned off, can't
+	// be launched, so it isn't offered here either.
+	turnedOff := map[string]string{}
+	for _, mc := range c.Models {
+		if mc.Enabled != nil && !*mc.Enabled {
+			for _, m := range cat.Models {
+				if m.ID == mc.ID() {
+					turnedOff[m.ID] = m.OffReason
+				}
+			}
+		}
+	}
 	for _, o := range c.Offerings {
+		prov, name := offeringModel(o)
+		off := turnedOff[prov+"/"+name]
 		if o.Icon == "" {
 			o.Icon = IconKey(o.Runner)
 		}
@@ -199,6 +213,8 @@ func Build(c Config, reports map[string]HostReport, localName string, tests map[
 			switch {
 			case o.Unavailable != "":
 				a.Reason = o.Unavailable
+			case off != "":
+				a.Reason = "its model is off: " + off
 			case !ok:
 				a.Reason = "host was not checked"
 			case rep.Err != "":

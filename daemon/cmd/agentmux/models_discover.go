@@ -226,12 +226,20 @@ func printDiscoverReport(w io.Writer, rep discover.Report) {
 				line += fmt.Sprintf("  new provider, billing %s: %s", b, mp.Guessed)
 			}
 			fmt.Fprintln(w, line)
+			unknown := map[string]bool{}
+			for _, id := range mp.TrainingUnknown {
+				unknown[id] = true
+			}
 			for _, m := range mp.Models {
+				off := ""
+				if unknown[m.ID()] {
+					off = "  comes in off: " + catalogue.NoTrainingRecord
+				}
 				var rs []string
 				for _, r := range m.Runners {
 					rs = append(rs, r.Runner)
 				}
-				fmt.Fprintf(w, "          %s  %s  via %s\n", m.ID(), m.Label, strings.Join(rs, ", "))
+				fmt.Fprintf(w, "          %s  %s  via %s%s\n", m.ID(), m.Label, strings.Join(rs, ", "), off)
 			}
 		default:
 			fmt.Fprintf(w, "  %-7s %s  (%s)\n", "retire", mp.ID, mp.Reason)
@@ -296,6 +304,13 @@ func runModelsAccept(args []string) {
 		}
 	}
 	for _, p := range applied {
-		fmt.Printf("accepted %s %s\n", p.Kind, p.ID)
+		off := ""
+		if p.TrainingUnknown {
+			off = " (off: " + catalogue.NoTrainingRecord + ")"
+			if strings.HasPrefix(p.ID, "models:") {
+				off = " (some are off: " + catalogue.NoTrainingRecord + ")"
+			}
+		}
+		fmt.Printf("accepted %s %s%s\n", p.Kind, p.ID, off)
 	}
 }
