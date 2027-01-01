@@ -91,6 +91,9 @@ type claudeParse struct {
 	// midTurn holds absorbed mid-turn messages until finish merges them.
 	queued  []string
 	midTurn []claudeMidTurn
+	// update is one past the index in all of the newest message that so far
+	// holds only a progress update, 0 for none (see finish).
+	update int
 }
 
 func newClaudeParse(thread string) *claudeParse {
@@ -116,13 +119,17 @@ func (p *claudeParse) line(off int64, b []byte) {
 	k := claudeKey{off: off}
 	switch l.Type {
 	case "assistant":
-		text, tools := claudeAssistantParts(l.Message.Content, p.toolIDs)
+		text, tools := claudeAssistantParts(l.Message.Content, l.ThinkingDisplay, p.toolIDs)
 		images := append(top, nested...)
 		model, usage := l.modelUsage()
 		if text == "" && len(tools) == 0 && len(images) == 0 {
 			return
 		}
+		update := l.ThinkingDisplay == claudeUpdates && text != "" && len(tools) == 0
 		if i, ok := p.byMsgID[l.Message.ID]; ok && l.Message.ID != "" {
+			if p.update == i+1 && !update {
+				p.update = 0
+			}
 			m := &p.all[i]
 			if text != "" {
 				if m.Text != "" {
@@ -146,6 +153,9 @@ func (p *claudeParse) line(off int64, b []byte) {
 			p.byMsgID[l.Message.ID] = len(p.all)
 		}
 		p.add(k, false, Message{ID: firstNonEmpty(l.Message.ID, l.UUID), Thread: p.thread, Role: RoleAssistant, Time: ts, Text: text, Tools: tools, Images: images, Model: model, Usage: usage, Untrusted: true})
+		if update {
+			p.update = len(p.all)
+		}
 	case "user":
 		text, results, hasResult := claudeUserParts(l.Message.Content)
 		if hasResult {
@@ -199,7 +209,15 @@ func (p *claudeParse) line(off int64, b []byte) {
 // already there as that user record, so its mid-turn copy is dropped rather
 // than returned twice. Messages from other sessions never get this far (see
 // claudeOtherSessionMessage).
+//
+// It also holds back a progress update that is the newest thing in the
+// transcript. Claude Code writes the update's line seconds before the line of
+// the tool call it goes with, and until then it would read as a finished
+// reply. The next line of any message lets it through.
 func (p *claudeParse) finish() {
+	if n := len(p.all); n > 0 && p.update == n {
+		p.all, p.keys, p.turn = p.all[:n-1], p.keys[:n-1], p.turn[:n-1]
+	}
 	if len(p.midTurn) == 0 {
 		return
 	}

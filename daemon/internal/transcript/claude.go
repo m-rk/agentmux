@@ -44,6 +44,9 @@ type claudeLine struct {
 	// "queued", "system"); "queued" marks a message that waited in Claude
 	// Code's input queue and was later delivered as a prompt.
 	PromptSource string `json:"promptSource"`
+	// ThinkingDisplay says what the line's thinking blocks hold. Only
+	// claudeUpdates means words Claude Code shows the person.
+	ThinkingDisplay string `json:"thinkingDisplay"`
 	// Operation, Reason and Content belong to queue-operation records,
 	// which log input handling while a turn runs. A remove with reason
 	// absorbed_mid_turn carries a message the session took mid-turn.
@@ -79,9 +82,14 @@ func (l *claudeLine) modelUsage() (string, *Usage) {
 	return l.Message.Model, Usage(*l.Message.Usage).orNil()
 }
 
+// claudeUpdates is the thinkingDisplay of a line whose thinking block holds a
+// short progress update Claude Code shows in its own app, not reasoning.
+const claudeUpdates = "updates"
+
 type claudeBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	Name      string          `json:"name"`
 	ID        string          `json:"id"`
 	Input     json.RawMessage `json:"input"`
@@ -249,10 +257,11 @@ func claudeContentString(raw json.RawMessage) string {
 	return ""
 }
 
-// claudeAssistantParts extracts a line's text and tool uses, dropping
-// thinking blocks, and records tool names by id for later results. Text is
-// already cleaned.
-func claudeAssistantParts(raw json.RawMessage, toolIDs map[string]string) (string, []ToolCall) {
+// claudeAssistantParts extracts a line's text and tool uses, and records tool
+// names by id for later results. Text is already cleaned. Thinking blocks are
+// dropped, always, unless the line's own thinkingDisplay (display) is exactly
+// claudeUpdates: then their words are an update and count as text.
+func claudeAssistantParts(raw json.RawMessage, display string, toolIDs map[string]string) (string, []ToolCall) {
 	var blocks []claudeBlock
 	if json.Unmarshal(raw, &blocks) != nil {
 		if s := claudeContentString(raw); s != "" {
@@ -266,6 +275,13 @@ func claudeAssistantParts(raw json.RawMessage, toolIDs map[string]string) (strin
 		switch b.Type {
 		case "text":
 			if t := CleanText(b.Text); t != "" {
+				texts = append(texts, t)
+			}
+		case "thinking":
+			if display != claudeUpdates {
+				continue
+			}
+			if t := CleanText(b.Thinking); t != "" {
 				texts = append(texts, t)
 			}
 		case "tool_use":

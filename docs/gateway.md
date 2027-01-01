@@ -109,6 +109,14 @@ message where Claude absorbed it, even though the transcript logs it as a
 as a queued user prompt is returned once. Messages another Claude session
 sent (cross-session relays and subagent hand-backs) stay out, as before.
 
+A short update Claude Code shows while it is still working comes through as
+assistant text, in its place, in the same message as the tool call it came
+with. Claude Code records it as a `thinking` block on a line whose
+`thinkingDisplay` is `updates`. All other thinking stays out, whether its line
+has another value there or none. An update that is the newest thing in the
+session is held back until the next line, usually its tool call a few seconds
+later, so it never looks like a finished reply.
+
 Image data (pasted screenshots, images a tool returned) is never included.
 It is cut out of each line before parsing, without being decoded, and the
 message instead lists it under `images`:
